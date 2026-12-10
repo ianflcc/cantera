@@ -1,6 +1,6 @@
 # cantera — Diseño (v1)
 
-> Estado: **en diseño**. Secciones 1–3 aprobadas; 4–5 en discusión.
+> Estado: **en diseño**. Secciones 1–4 aprobadas; 5 en discusión.
 > Fecha de inicio: 2026-12-10.
 
 ## Objetivo
@@ -31,6 +31,9 @@ en WorldEdit y Litematica, con colores reconocibles respecto al modelo original.
 | D10 | Búsqueda de color | Fuerza bruta en OKLab + caché por color cuantizado (5 bits/canal) | KD-tree (`kiddo`) | Paletas ≤ ~400 bloques; menos dependencias |
 | D11 | Formato de paletas propias | `.txt`, un id por línea, `#` comentarios | JSON, TOML | Editable por cualquiera sin saber formatos |
 | D12 | Rejilla final | Densa `Vec<u16>`, límite 2²⁸ celdas | Sparse `HashMap` | Simple; 300³ ≈ 54 MB |
+| D13 | Versión de `.schem` | Sponge v2 | Sponge v3 | Máxima compatibilidad (WE/FAWE antiguos, Amulet, Litematica); v3 no aporta sin entidades/biomas |
+| D14 | Estados de bloque en v1 | Solo id, estado por defecto | Exportar propiedades | No hacen falta hasta escaleras/losas (v2) |
+| D15 | Resumen de materiales | Conteos en core, formato (stacks) en CLI | Sin resumen; archivo CSV | Muy útil para survival, casi gratis |
 
 ## 1. Estructura y CLI
 
@@ -175,7 +178,60 @@ versión de Minecraft = añadir una línea + regenerar `blocks.json`.
 
 ## 4. Exportación
 
-_En discusión._
+Ambos formatos son NBT comprimido con gzip, escritos con `fastnbt` (serde) + `flate2`.
+Comparten `BlockGrid` y el mismo orden de celdas, así que ningún exportador reordena.
+
+### `.schem` — Sponge Schematic v2
+
+```
+Schematic (raíz)
+├── Version: 2
+├── DataVersion: <según --mc-version>
+├── Width / Height / Length: short (máx. 65535 por eje)
+├── Offset: [0,0,0]
+├── PaletteMax: int
+├── Palette: { "minecraft:air": 0, "minecraft:stone": 1, … }
+├── BlockData: byte[]   ← índices en varint, orden x + z·W + y·W·L
+└── BlockEntities: []
+```
+
+Se elige v2 (no v3) porque WorldEdit 7.3 lee ambas pero WorldEdit/FAWE antiguos, Amulet
+y el importador de Litematica solo leen v2 con seguridad; v3 no aporta nada sin
+entidades ni biomas.
+
+### `.litematic`
+
+```
+(raíz)
+├── MinecraftDataVersion, Version, SubVersion
+├── Metadata: Name (nombre del archivo), Author "cantera", Description,
+│             RegionCount 1, TotalBlocks, TotalVolume, EnclosingSize{x,y,z},
+│             TimeCreated, TimeModified
+└── Regions
+    └── "<nombre>": Position{0,0,0}, Size{x,y,z},
+                    BlockStatePalette: [ {Name:"minecraft:air"}, {Name:…}, … ],
+                    BlockStates: long[]   ← bit-packing
+                    Entities, TileEntities, PendingBlockTicks, PendingFluidTicks: []
+```
+
+- Bits por entrada = `max(2, ceil(log2(len(paleta))))`, valores empaquetados de forma
+  contigua y **pudiendo cruzar el límite entre dos `long`** (como `LitematicaBitArray`).
+  Índice 0 = aire.
+- Los valores de `Version`/`SubVersion` por versión de Minecraft se toman del código
+  fuente actual de Litematica durante la implementación y se registran en `version.rs`.
+
+### Estados de bloque
+Solo se exporta el id, sin propiedades (`minecraft:oak_log`): el juego usa el estado por
+defecto (en troncos, `axis=y`). Las propiedades llegan en v2 con escaleras/losas.
+
+### Resumen de materiales
+`cantera-core` devuelve los conteos por bloque; la CLI imprime al terminar:
+
+```
+✔ casa.litematic  — 87×120×64, 41 203 bloques
+  Materiales: white_concrete 12 840 (200 stacks + 40)
+              oak_planks      8 211 (128 stacks + 19) …
+```
 
 ## 5. Errores y pruebas
 
