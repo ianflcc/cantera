@@ -8,6 +8,7 @@ pub use report::{CollectReport, NoReport, Report, Stage, Warning};
 pub mod blocks;
 pub mod fill;
 pub mod load;
+pub mod matching;
 pub mod sample;
 pub mod transform;
 pub mod version;
