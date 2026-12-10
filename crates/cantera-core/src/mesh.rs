@@ -53,6 +53,49 @@ impl Texture {
     }
 }
 
+/// Unit cube 0..1 (12 triangles, one gray material, no UVs). With
+/// `remove_face` the two triangles of the +Y face are dropped, leaving a leak.
+#[doc(hidden)]
+pub fn unit_cube_mesh(remove_face: bool) -> Mesh {
+    let positions = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(0.0, 1.0, 1.0),
+    ];
+    // The +Y face (vertices 2, 3, 6, 7) comes last so it is easy to drop.
+    let quads: [[u32; 4]; 6] = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [0, 4, 7, 3],
+        [1, 2, 6, 5],
+        [3, 7, 6, 2],
+    ];
+    let mut triangles: Vec<[u32; 3]> = quads
+        .iter()
+        .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+        .collect();
+    if remove_face {
+        triangles.truncate(10);
+    }
+    Mesh {
+        tri_material: vec![0; triangles.len()],
+        positions,
+        uvs: None,
+        colors: None,
+        triangles,
+        materials: vec![Material {
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            texture: None,
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

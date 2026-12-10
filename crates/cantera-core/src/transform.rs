@@ -56,7 +56,11 @@ pub fn normalize(mesh: &mut Mesh, up: Up, size: SizeSpec) -> Result<UVec3> {
 
     // Non-finite vertices must not poison the bounding box; the sampler
     // skips the triangles that use them.
-    let mut finite = mesh.positions.iter().map(|&p| oriented(p)).filter(|p| p.is_finite());
+    let mut finite = mesh
+        .positions
+        .iter()
+        .map(|&p| oriented(p))
+        .filter(|p| p.is_finite());
     let first = finite.next().ok_or(CanteraError::EmptyMesh)?;
     let (min, max) = finite.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
     let extent = max - min;
@@ -70,7 +74,9 @@ pub fn normalize(mesh: &mut Mesh, up: Up, size: SizeSpec) -> Result<UVec3> {
         }
         SizeSpec::Height(n) => {
             if extent.y <= 0.0 {
-                return Err(options_err("the model has no height; use --size or --scale"));
+                return Err(options_err(
+                    "the model has no height; use --size or --scale",
+                ));
             }
             n as f32 / extent.y
         }
@@ -112,8 +118,14 @@ mod tests {
     }
 
     fn bounds(mesh: &Mesh) -> (Vec3, Vec3) {
-        let min = mesh.positions.iter().fold(Vec3::splat(f32::MAX), |a, p| a.min(*p));
-        let max = mesh.positions.iter().fold(Vec3::splat(f32::MIN), |a, p| a.max(*p));
+        let min = mesh
+            .positions
+            .iter()
+            .fold(Vec3::splat(f32::MAX), |a, p| a.min(*p));
+        let max = mesh
+            .positions
+            .iter()
+            .fold(Vec3::splat(f32::MIN), |a, p| a.max(*p));
         (min, max)
     }
 

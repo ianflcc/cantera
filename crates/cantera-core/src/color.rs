@@ -59,6 +59,11 @@ mod tests {
     #[test]
     fn oklab_red() {
         let l = linear_to_oklab(Vec3::X);
-        assert!((l - Vec3::new(0.62796, 0.22486, 0.12585)).abs().max_element() < 1e-3);
+        assert!(
+            (l - Vec3::new(0.62796, 0.22486, 0.12585))
+                .abs()
+                .max_element()
+                < 1e-3
+        );
     }
 }

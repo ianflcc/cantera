@@ -13,7 +13,11 @@ pub(crate) fn load_stl(path: &Path) -> Result<Mesh> {
         msg: e.to_string(),
     })?;
     Ok(Mesh {
-        positions: stl.vertices.iter().map(|v| Vec3::new(v[0], v[1], v[2])).collect(),
+        positions: stl
+            .vertices
+            .iter()
+            .map(|v| Vec3::new(v[0], v[1], v[2]))
+            .collect(),
         uvs: None,
         colors: None,
         triangles: stl

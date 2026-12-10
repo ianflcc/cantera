@@ -49,14 +49,17 @@ pub(crate) fn load_obj(path: &Path, report: &dyn Report) -> Result<Mesh> {
         .into_iter()
         .map(|m| {
             let kd = m.diffuse.unwrap_or([0.5; 3]);
-            let texture = m.diffuse_texture.filter(|t| !t.is_empty()).and_then(|name| {
-                let file = base.join(name.replace('\\', "/"));
-                let tex = read_texture(&file);
-                if tex.is_none() {
-                    report.warn(Warning::MissingTexture { path: file });
-                }
-                tex
-            });
+            let texture = m
+                .diffuse_texture
+                .filter(|t| !t.is_empty())
+                .and_then(|name| {
+                    let file = base.join(name.replace('\\', "/"));
+                    let tex = read_texture(&file);
+                    if tex.is_none() {
+                        report.warn(Warning::MissingTexture { path: file });
+                    }
+                    tex
+                });
             Material {
                 base_color: [kd[0], kd[1], kd[2], 1.0],
                 texture,
@@ -79,12 +82,19 @@ pub(crate) fn load_obj(path: &Path, report: &dyn Report) -> Result<Mesh> {
         let m = &model.mesh;
         let offset = mesh.positions.len() as u32;
         let n = m.positions.len() / 3;
-        mesh.positions
-            .extend(m.positions.chunks_exact(3).map(|p| Vec3::new(p[0], p[1], p[2])));
+        mesh.positions.extend(
+            m.positions
+                .chunks_exact(3)
+                .map(|p| Vec3::new(p[0], p[1], p[2])),
+        );
         if any_uvs {
             if m.texcoords.len() == n * 2 {
                 // OBJ's v origin is bottom-left; every loader stores top-left.
-                uvs.extend(m.texcoords.chunks_exact(2).map(|t| Vec2::new(t[0], 1.0 - t[1])));
+                uvs.extend(
+                    m.texcoords
+                        .chunks_exact(2)
+                        .map(|t| Vec2::new(t[0], 1.0 - t[1])),
+                );
             } else {
                 uvs.extend(std::iter::repeat(Vec2::ZERO).take(n));
             }
@@ -144,7 +154,11 @@ mod tests {
             2,
             &[[255, 0, 0, 255], [0, 255, 0, 255]],
         );
-        fs::write(dir.path().join("t.mtl"), "newmtl m\nKd 1 1 1\nmap_Kd tex.png\n").unwrap();
+        fs::write(
+            dir.path().join("t.mtl"),
+            "newmtl m\nKd 1 1 1\nmap_Kd tex.png\n",
+        )
+        .unwrap();
         fs::write(
             dir.path().join("t.obj"),
             "mtllib t.mtl\nusemtl m\nv 0 0 0\nv 1 0 0\nv 0 1 0\n\
