@@ -1,6 +1,6 @@
 # cantera — Diseño (v1)
 
-> Estado: **en diseño**. Secciones 1–4 aprobadas; 5 en discusión.
+> Estado: **diseño aprobado** (secciones 1–5). Siguiente paso: plan de implementación.
 > Fecha de inicio: 2026-12-10.
 
 ## Objetivo
@@ -34,6 +34,9 @@ en WorldEdit y Litematica, con colores reconocibles respecto al modelo original.
 | D13 | Versión de `.schem` | Sponge v2 | Sponge v3 | Máxima compatibilidad (WE/FAWE antiguos, Amulet, Litematica); v3 no aporta sin entidades/biomas |
 | D14 | Estados de bloque en v1 | Solo id, estado por defecto | Exportar propiedades | No hacen falta hasta escaleras/losas (v2) |
 | D15 | Resumen de materiales | Conteos en core, formato (stacks) en CLI | Sin resumen; archivo CSV | Muy útil para survival, casi gratis |
+| D16 | Sobrescritura de salida | Error si el archivo existe, salvo `--force` | Sobrescribir siempre | Evita perder schematics por accidente |
+| D17 | Comunicación core → interfaz | Trait `Report` (`progress`, `warn`); errores con `thiserror` en core, `anyhow` en CLI | `println!`/`log` dentro del core | El core queda reutilizable en GUI/WASM |
+| D18 | Metodología | TDD; CI con fmt + clippy `-D warnings` + tests en Windows/macOS/Linux | Tests al final | Formatos binarios fáciles de romper en silencio |
 
 ## 1. Estructura y CLI
 
@@ -90,6 +93,7 @@ Flags de `convert`:
 | `--block <id>` | Fuerza un solo bloque, ignora color | — |
 | `--mc-version 1.21.4` | Versión destino | la más reciente de la tabla |
 | `--colors <json>` | Tabla de colores alternativa | la incluida |
+| `--force` | Sobrescribe la salida si ya existe | desactivado (error si existe) |
 
 Paletas propias: `.txt` con un id de bloque por línea; líneas que empiezan por `#`
 son comentarios.
@@ -132,6 +136,9 @@ y se exporta hueco.
 **5. Emparejar** — color medio → OKLab → bloque de la paleta con menor distancia
 euclídea (fuerza bruta), con caché por color cuantizado a 5 bits/canal. El interior
 usa `--interior` o el bloque más frecuente de la superficie.
+Precedencia: con `--block`, toda la superficie usa ese bloque y se omite el
+emparejamiento; el interior usa `--interior` si se da, y si no el mismo `--block`.
+En modo `hollow`, `--interior` se ignora con un aviso.
 
 **6. `BlockGrid`** — `size: UVec3`, `palette: Vec<BlockId>` (índice 0 = aire),
 `cells: Vec<u16>` densa con índice `x + z·W + y·W·L` (orden de ambos formatos).
@@ -235,4 +242,66 @@ defecto (en troncos, `axis=y`). Las propiedades llegan en v2 con escaleras/losas
 
 ## 5. Errores y pruebas
 
-_En discusión._
+### Errores (`cantera-core`, `thiserror`)
+
+| Variante | Cuándo |
+|---|---|
+| `UnsupportedFormat(ext)` | Extensión de entrada o salida no soportada |
+| `Parse { format, msg }` | Archivo de modelo, `blocks.json` o paleta mal formados |
+| `EmptyMesh` | El modelo no tiene triángulos |
+| `TooLarge { cells, limit }` | La rejilla supera 2²⁸ celdas; el mensaje sugiere bajar `--size` |
+| `UnknownVersion { given, known }` | `--mc-version` no está en la tabla |
+| `EmptyPalette` | La paleta queda vacía tras filtrar |
+| `UnknownBlock(id)` | `--block` o `--interior` no existe en la tabla |
+| `ColorTable(..)` | Fallo al generar la tabla con `colors build` |
+| `Io` | Errores de lectura/escritura |
+
+### Avisos (no detienen la conversión)
+`Warning`: `MissingTexture`, `NoUvs`, `MeshLeaks` (relleno se cuela → se exporta
+hueco), `UnknownPaletteBlock`, `ExceedsWorldHeight`, `BlockFilteredByVersion`.
+
+### Comunicación core → interfaz
+El core nunca imprime. Recibe un `&dyn Report` con `progress(stage, done, total)` y
+`warn(Warning)`. La CLI lo implementa con `indicatif` y mensajes en inglés; la futura
+GUI lo implementará con su propia UI.
+
+### CLI
+`anyhow` para mensajes. Códigos de salida: 0 ok, 1 error, 2 uso incorrecto (clap).
+No sobrescribe la salida si existe, salvo `--force`.
+
+### Pruebas (TDD)
+
+| Módulo | Qué se prueba |
+|---|---|
+| `color` | sRGB↔lineal y OKLab contra valores de referencia |
+| `sample` | Un cubo unitario escalado a 10 produce **toda** la cáscara de 10³ sin huecos; alfa < 0.5 se descarta; un triángulo enorme no deja agujeros |
+| `fill` | Cubo cerrado → 8³ celdas interiores; cubo con agujero → `MeshLeaks` |
+| matching | Un color exacto de la paleta da su bloque; la caché no cambia el resultado |
+| `schem` | Varint de 0, 127, 128, 300; round-trip escribir → leer con `fastnbt` → comparar |
+| `litematic` | Bit-packing con vectores conocidos, incluido un caso de 5 bits que cruza el límite entre dos `long`; round-trip |
+| `blocks` | Parseo de `blocks.json`, filtro por versión, paletas `.txt` con comentarios |
+| `colors build` | Un "jar" falso **generado dentro del test** con 3 bloques sintéticos (ningún dato de Mojang en el repo) |
+| Integración | Fixtures pequeños (`cube.obj` + `.mtl` + textura 2×2, `cube.glb`, `tri.stl`) → convertir → comprobar dimensiones, paleta y conteos |
+| CLI | `assert_cmd`: flags incompatibles, versión desconocida, `--force` |
+
+### Aceptación manual (criterio de éxito de la v1)
+1. `.schem` cargado con WorldEdit (`//schem load` + `//paste`) en 1.20.1 y en la
+   última versión de la tabla.
+2. `.litematic` cargado en Litematica en las mismas dos versiones.
+3. Lo anterior con 2–3 modelos reales de Sketchfab (no se suben al repo), comprobando
+   que los colores son reconocibles.
+
+### CI
+GitHub Actions: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` en
+Windows, macOS y Linux.
+
+## Fuera de alcance de la v1
+
+Dithering, escaleras/losas, propiedades de bloque, GUI (egui/WASM), Bedrock
+`.mcstructure`, binarios publicados en GitHub Releases (cargo-dist o similar).
+
+## Requisitos de entorno
+
+Rust estable vía rustup (no estaba instalado en la máquina de desarrollo al iniciar
+el diseño). Para regenerar `data/blocks.json` hacen falta los `.jar` cliente de las
+versiones soportadas (no se versionan).
