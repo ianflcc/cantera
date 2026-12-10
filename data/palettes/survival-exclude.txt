@@ -1,0 +1,4 @@
+# Blocks that exist in the table but cannot be obtained in survival
+minecraft:bedrock
+minecraft:reinforced_deepslate
+minecraft:budding_amethyst
