@@ -1,0 +1,23 @@
+[package]
+name = "cantera-core"
+description = "Convert 3D models into Minecraft Java schematics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = "0.29"
+rayon = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tobj = "4"
+gltf = "1"
+stl_io = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+fastnbt = "2"
+flate2 = "1"
+zip = "2"
+
+[dev-dependencies]
+tempfile = "3"
