@@ -37,6 +37,11 @@ en WorldEdit y Litematica, con colores reconocibles respecto al modelo original.
 | D16 | Sobrescritura de salida | Error si el archivo existe, salvo `--force` | Sobrescribir siempre | Evita perder schematics por accidente |
 | D17 | Comunicación core → interfaz | Trait `Report` (`progress`, `warn`); errores con `thiserror` en core, `anyhow` en CLI | `println!`/`log` dentro del core | El core queda reutilizable en GUI/WASM |
 | D18 | Metodología | TDD; CI con fmt + clippy `-D warnings` + tests en Windows/macOS/Linux | Tests al final | Formatos binarios fáciles de romper en silencio |
+| D19 | Toolchain de desarrollo en Windows | `stable-x86_64-pc-windows-gnu` (MinGW vía winget/msys64) | MSVC Build Tools | El instalador de Build Tools exige UAC y se canceló (1602) en la sesión sin supervisión; CI sigue probando `windows-latest` con MSVC |
+| D20 | glTF con `alphaMode` OPAQUE | Se ignora el alfa (factor base y textura) | Respetar siempre el alfa de la textura | La spec glTF lo manda; exportadores que dejan alfa basura harían descartar superficies enteras (corte alfa < 0.5) |
+| D21 | Entradas degeneradas en `normalize` | Vértices no finitos no entran en el bounding box; error `Parse{options}` para `Size/Height` 0, `Scale` ≤ 0/NaN/inf, modelo de tamaño cero y `--height` en modelo plano | Dejar que NaN contamine las dimensiones | Una malla sucia no debe romper ni colgar la conversión (foco de revisión 3); `--height` en un plano no tiene sentido |
+| D22 | Paletas: nombres e ids | Preset desconocido → `Parse{palette}` con la lista; presets y `.txt` comparten la misma búsqueda (id desconocido → aviso, duplicados colapsan) | Ignorar en silencio | Un error tipográfico debe verse; un solo camino de código |
+| D23 | `VERSIONS` y `litematic_version` | Valores del plan, **provisionales** hasta la Tarea 17 | Dejarlos sin marcar | Hay que verificarlos contra `world_version` de `.jar` reales y el código de Litematica; no se pueden comprobar sin esos archivos |
 
 ## 1. Estructura y CLI
 
