@@ -40,6 +40,7 @@ mod tests {
     use stl_io::{Normal, Triangle, Vertex};
 
     #[path = "../../../../tests/common/mod.rs"]
+    #[allow(clippy::duplicate_mod)]
     mod common;
 
     fn assert_gray_triangle(mesh: &Mesh) {

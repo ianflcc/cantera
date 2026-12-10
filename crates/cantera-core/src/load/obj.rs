@@ -84,19 +84,23 @@ pub(crate) fn load_obj(path: &Path, report: &dyn Report) -> Result<Mesh> {
         let n = m.positions.len() / 3;
         mesh.positions.extend(
             m.positions
-                .chunks_exact(3)
-                .map(|p| Vec3::new(p[0], p[1], p[2])),
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| Vec3::from(*p)),
         );
         if any_uvs {
             if m.texcoords.len() == n * 2 {
                 // OBJ's v origin is bottom-left; every loader stores top-left.
                 uvs.extend(
                     m.texcoords
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|t| Vec2::new(t[0], 1.0 - t[1])),
                 );
             } else {
-                uvs.extend(std::iter::repeat(Vec2::ZERO).take(n));
+                uvs.extend(std::iter::repeat_n(Vec2::ZERO, n));
             }
         }
         let material = match m.material_id.filter(|&i| i < materials.len()) {
@@ -109,9 +113,8 @@ pub(crate) fn load_obj(path: &Path, report: &dyn Report) -> Result<Mesh> {
                 (materials.len() - 1) as u32
             }),
         };
-        for tri in m.indices.chunks_exact(3) {
-            mesh.triangles
-                .push([tri[0] + offset, tri[1] + offset, tri[2] + offset]);
+        for tri in m.indices.as_chunks::<3>().0 {
+            mesh.triangles.push(tri.map(|i| i + offset));
             mesh.tri_material.push(material);
         }
     }
@@ -128,6 +131,7 @@ mod tests {
     use std::fs;
 
     #[path = "../../../../tests/common/mod.rs"]
+    #[allow(clippy::duplicate_mod)]
     mod common;
 
     #[test]

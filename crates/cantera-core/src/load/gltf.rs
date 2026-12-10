@@ -139,7 +139,7 @@ impl Builder<'_> {
                     self.warned_no_uvs = true;
                     self.report.warn(Warning::NoUvs);
                 }
-                self.uvs.extend(std::iter::repeat(Vec2::ZERO).take(n));
+                self.uvs.extend(std::iter::repeat_n(Vec2::ZERO, n));
             }
         }
         match reader.read_colors(0) {
@@ -147,17 +147,15 @@ impl Builder<'_> {
                 self.any_colors = true;
                 self.colors.extend(colors.into_rgba_f32());
             }
-            None => self.colors.extend(std::iter::repeat(WHITE).take(n)),
+            None => self.colors.extend(std::iter::repeat_n(WHITE, n)),
         }
 
         let indices: Vec<u32> = match reader.read_indices() {
             Some(i) => i.into_u32().collect(),
             None => (0..n as u32).collect(),
         };
-        for tri in indices.chunks_exact(3) {
-            self.mesh
-                .triangles
-                .push([tri[0] + offset, tri[1] + offset, tri[2] + offset]);
+        for tri in indices.as_chunks::<3>().0 {
+            self.mesh.triangles.push(tri.map(|i| i + offset));
             self.mesh.tri_material.push(material);
         }
     }
@@ -201,6 +199,7 @@ mod tests {
     use glam::{Vec2, Vec3};
 
     #[path = "../../../../tests/common/mod.rs"]
+    #[allow(clippy::duplicate_mod)]
     mod common;
     use common::{GlbPrim, GlbSpec};
 
