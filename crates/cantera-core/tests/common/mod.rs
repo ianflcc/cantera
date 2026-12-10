@@ -65,3 +65,14 @@ pub fn write_cube_obj(dir: &Path, with_texture: bool) -> PathBuf {
     fs::write(&path, obj).unwrap();
     path
 }
+
+/// ASCII STL with a single triangle (0,0,0) (1,0,0) (0,1,0).
+pub fn write_tri_stl(dir: &Path) -> PathBuf {
+    let path = dir.join("tri.stl");
+    fs::write(
+        &path,
+        "solid t\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 1 0 0\n   vertex 0 1 0\n  endloop\n endfacet\nendsolid t\n",
+    )
+    .unwrap();
+    path
+}
