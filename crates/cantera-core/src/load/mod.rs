@@ -1,3 +1,4 @@
+mod gltf;
 mod obj;
 
 use crate::error::{CanteraError, Result};
@@ -5,6 +6,7 @@ use crate::mesh::Mesh;
 use crate::report::Report;
 use std::path::Path;
 
+pub(crate) use self::gltf::load_gltf;
 pub(crate) use obj::load_obj;
 
 /// Loads a model, dispatching on the lowercase file extension.
@@ -16,6 +18,7 @@ pub fn load(path: &Path, report: &dyn Report) -> Result<Mesh> {
         .to_lowercase();
     let mesh = match ext.as_str() {
         "obj" => load_obj(path, report)?,
+        "gltf" | "glb" => load_gltf(path, report)?,
         _ => return Err(CanteraError::UnsupportedFormat(ext)),
     };
     if mesh.triangles.is_empty() {

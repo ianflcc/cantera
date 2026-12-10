@@ -2,6 +2,10 @@
 //! Fixture writers shared by unit tests (via `#[path]`) and integration tests.
 //! Nothing binary is committed; every fixture is generated on the fly.
 
+mod glb;
+#[allow(unused_imports)]
+pub use glb::*;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
