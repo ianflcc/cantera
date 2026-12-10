@@ -6,6 +6,7 @@ pub mod report;
 pub use error::{CanteraError, Result};
 pub use report::{CollectReport, NoReport, Report, Stage, Warning};
 pub mod blocks;
+pub mod export;
 pub mod fill;
 pub mod grid;
 pub mod load;
