@@ -28,7 +28,7 @@ en WorldEdit y Litematica, con colores reconocibles respecto al modelo original.
 | D7 | Licencia | `MIT OR Apache-2.0` | GPL-3.0, MIT | Estándar del ecosistema Rust |
 | D8 | Idioma de CLI, código y README | Inglés | Español, bilingüe | Alcance global; docs de diseño internas en español |
 | D9 | Algoritmo de voxelización | Muestreo denso de superficie + flood fill desde fuera | SAT triángulo-caja + paridad; ray casting por columnas | Robusto ante mallas sucias (no cerradas), color promediado sin ruido, paralelizable; base para escaleras/losas en v2 |
-| D10 | Búsqueda de color | Fuerza bruta en OKLab + caché por color cuantizado (5 bits/canal) | KD-tree (`kiddo`) | Paletas ≤ ~400 bloques; menos dependencias |
+| D10 | Búsqueda de color | Fuerza bruta en OKLab + caché por color sRGB de 8 bits (el color medio se redondea a sRGB8 antes de emparejar) | KD-tree (`kiddo`) | Paletas ≤ ~400 bloques; menos dependencias |
 | D11 | Formato de paletas propias | `.txt`, un id por línea, `#` comentarios | JSON, TOML | Editable por cualquiera sin saber formatos |
 | D12 | Rejilla final | Densa `Vec<u16>`, límite 2²⁸ celdas | Sparse `HashMap` | Simple; 300³ ≈ 54 MB |
 | D13 | Versión de `.schem` | Sponge v2 | Sponge v3 | Máxima compatibilidad (WE/FAWE antiguos, Amulet, Litematica); v3 no aporta sin entidades/biomas |
@@ -55,6 +55,8 @@ cantera/
 │   │       ├── fill.rs       # flood fill exterior (modo macizo)
 │   │       ├── color.rs      # sRGB ↔ lineal ↔ OKLab
 │   │       ├── blocks.rs     # tabla de colores + paletas
+│       ├── matching.rs   # color → bloque más cercano (OKLab + caché)
+│       ├── colorgen.rs   # `colors build`: .jar/resource packs → tabla
 │   │       ├── grid.rs       # BlockGrid: rejilla final de bloques
 │   │       ├── version.rs    # versión MC → DataVersion
 │   │       └── export/       # schem.rs, litematic.rs
@@ -134,7 +136,7 @@ superficie = interior. Si no aparece ningún interior → aviso "la malla tiene 
 y se exporta hueco.
 
 **5. Emparejar** — color medio → OKLab → bloque de la paleta con menor distancia
-euclídea (fuerza bruta), con caché por color cuantizado a 5 bits/canal. El interior
+euclídea (fuerza bruta). El color medio se redondea a sRGB de 8 bits y esa clave se cachea (exacta: la caché no altera el resultado). El interior
 usa `--interior` o el bloque más frecuente de la superficie.
 Precedencia: con `--block`, toda la superficie usa ese bloque y se omite el
 emparejamiento; el interior usa `--interior` si se da, y si no el mismo `--block`.
@@ -258,7 +260,8 @@ defecto (en troncos, `axis=y`). Las propiedades llegan en v2 con escaleras/losas
 
 ### Avisos (no detienen la conversión)
 `Warning`: `MissingTexture`, `NoUvs`, `MeshLeaks` (relleno se cuela → se exporta
-hueco), `UnknownPaletteBlock`, `ExceedsWorldHeight`, `BlockFilteredByVersion`.
+hueco), `UnknownPaletteBlock`, `ExceedsWorldHeight`, `BlockFilteredByVersion`,
+`InteriorIgnored` (`--interior` en modo `hollow`).
 
 ### Comunicación core → interfaz
 El core nunca imprime. Recibe un `&dyn Report` con `progress(stage, done, total)` y
