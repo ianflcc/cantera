@@ -18,3 +18,7 @@ fastnbt = "2"
 tempfile = "3"
 criterion = "0.5"
 serde = { version = "1", features = ["derive"] }
+
+[[bench]]
+name = "world"
+harness = false

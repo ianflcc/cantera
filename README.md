@@ -198,6 +198,26 @@ The library (`cantera-core`) has no terminal output and can be reused by other
 front ends; the `cantera` binary lives in `cantera-cli` and the desktop app in
 `cantera-gui`.
 
+### cantera-world
+
+`cantera-world` is the engine for huge builds made from code (the base of the
+upcoming Python API). A `World` stores blocks sparsely in 16³ sections, so
+empty space costs nothing and a solid section costs a few bytes. Shapes
+(`Cuboid`, `Ellipsoid`, `Cylinder`, `Prism`) are filled, replaced or cleared in
+parallel with a block or a seeded weighted `mix`, and `World::save` streams
+the result to `.schem` or `.litematic` without building the dense array.
+Block names are checked against `data/block_states.json`, regenerated with:
+
+```sh
+cantera blocks build --jar 1.20.jar --jar 1.21.11.jar --jar 26.2.jar -o data/block_states.json
+```
+
+```sh
+cargo bench -p cantera-world --bench world                    # performance targets
+cargo test -p cantera-world --release -- --ignored big_world # 2000×384×2000 acceptance test
+cargo run -p cantera-world --example sample_build            # writes local/world-sample.*
+```
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or

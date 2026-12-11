@@ -30,3 +30,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: World acceptance test
+        run: cargo test -p cantera-world --release -- --ignored
+      - name: World benchmarks (timings reported, not asserted)
+        run: cargo bench -p cantera-world --bench world -- --quick
