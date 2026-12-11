@@ -2,6 +2,7 @@
 //! (`.schem` Sponge v2 and `.litematic`). Nothing here prints; progress and
 //! warnings go through [`Report`].
 
+mod assets;
 pub mod blocks;
 pub mod color;
 pub mod colorgen;
@@ -15,6 +16,7 @@ pub mod mesh;
 pub mod pipeline;
 pub mod report;
 pub mod sample;
+pub mod textures;
 pub mod transform;
 pub mod version;
 
@@ -24,6 +26,7 @@ pub use export::OutputFormat;
 pub use grid::{BlockGrid, FillMode, GridOptions};
 pub use pipeline::{match_grid, GridParams, ModelParams, Pipeline, Resolved, Sampled};
 pub use report::{format_count, CollectReport, NoReport, Report, Stage, Warning};
+pub use textures::{BlockFaces, FaceTexture, TextureLibrary};
 pub use transform::{SizeSpec, Up};
 
 use glam::UVec3;

@@ -1,160 +1,16 @@
 //! `colors build`: derive the block color table from Minecraft client jars
 //! (plus optional resource packs layered on top, as the game does).
 
+use crate::assets::{err, face_textures, open_zip, read_version, Layers};
 use crate::blocks::{parse_palette_txt, BlockColor, BlockTable};
 use crate::color::{linear_to_srgb8, srgb8_to_linear};
-use crate::error::{CanteraError, Result};
+use crate::error::Result;
 use crate::report::{Report, Stage};
 use glam::Vec3;
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use zip::ZipArchive;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
 const DENYLIST: &str = include_str!("../../../data/denylist.txt");
-const BLOCKSTATES: &str = "assets/minecraft/blockstates/";
-/// Longest model parent / texture alias chain we follow.
-const MAX_CHAIN: usize = 16;
-
-fn err(msg: impl ToString) -> CanteraError {
-    CanteraError::ColorTable(msg.to_string())
-}
-
-fn open(path: &Path) -> Result<ZipArchive<File>> {
-    let file = File::open(path).map_err(|e| err(format!("{}: {e}", path.display())))?;
-    ZipArchive::new(file).map_err(|e| err(format!("{}: not a readable zip ({e})", path.display())))
-}
-
-/// Archives in priority order: the first one that has a file wins.
-struct Layers(Vec<ZipArchive<File>>);
-
-impl Layers {
-    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
-        for zip in &mut self.0 {
-            if let Ok(mut file) = zip.by_name(path) {
-                let mut buf = Vec::new();
-                if file.read_to_end(&mut buf).is_ok() {
-                    return Some(buf);
-                }
-            }
-        }
-        None
-    }
-
-    fn json(&mut self, path: &str) -> Option<Value> {
-        serde_json::from_slice(&self.read(path)?).ok()
-    }
-
-    /// Every block that has a blockstate file in any layer.
-    fn block_names(&self) -> BTreeSet<String> {
-        self.0
-            .iter()
-            .flat_map(|z| z.file_names())
-            .filter_map(|n| n.strip_prefix(BLOCKSTATES)?.strip_suffix(".json"))
-            .filter(|n| !n.contains('/'))
-            .map(String::from)
-            .collect()
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Cube {
-    All,
-    Column,
-    BottomTop,
-    Full,
-}
-
-fn cube_kind(parent: &str) -> Option<Cube> {
-    match parent {
-        "block/cube_all" | "block/cube_mirrored_all" => Some(Cube::All),
-        "block/cube_column" => Some(Cube::Column),
-        "block/cube_bottom_top" => Some(Cube::BottomTop),
-        "block/cube" => Some(Cube::Full),
-        _ => None,
-    }
-}
-
-/// Texture variable of each of the six faces.
-fn faces(cube: Cube) -> [&'static str; 6] {
-    match cube {
-        Cube::All => ["all"; 6],
-        Cube::Column => ["end", "end", "side", "side", "side", "side"],
-        Cube::BottomTop => ["top", "bottom", "side", "side", "side", "side"],
-        Cube::Full => ["up", "down", "north", "south", "east", "west"],
-    }
-}
-
-fn strip_minecraft(s: &str) -> &str {
-    s.strip_prefix("minecraft:").unwrap_or(s)
-}
-
-/// Model used for the default state: the only `""` variant, or `axis=y`.
-fn blockstate_model(json: &Value) -> Option<String> {
-    let variants = json.get("variants")?.as_object()?;
-    let entry = if variants.len() == 1 && variants.contains_key("") {
-        variants.get("")?
-    } else if !variants.is_empty() && variants.keys().all(|k| k.starts_with("axis=")) {
-        variants.get("axis=y")?
-    } else {
-        return None;
-    };
-    // Random-variant lists: every entry has the same colors, take the first.
-    let first = match entry {
-        Value::Array(list) => list.first()?,
-        single => single,
-    };
-    Some(first.get("model")?.as_str()?.to_string())
-}
-
-/// Follows the `parent` chain to a known cube model, collecting texture
-/// variables (a child overrides its parent).
-fn resolve_model(layers: &mut Layers, model: &str) -> Option<(Cube, HashMap<String, String>)> {
-    let mut textures = HashMap::new();
-    let mut current = strip_minecraft(model).to_string();
-    for _ in 0..MAX_CHAIN {
-        if current.contains(':') {
-            return None;
-        }
-        let json = layers.json(&format!("assets/minecraft/models/{current}.json"))?;
-        if let Some(map) = json.get("textures").and_then(Value::as_object) {
-            for (name, value) in map {
-                if let Some(value) = value.as_str() {
-                    textures
-                        .entry(name.clone())
-                        .or_insert_with(|| value.to_string());
-                }
-            }
-        }
-        let parent = strip_minecraft(json.get("parent")?.as_str()?);
-        if let Some(cube) = cube_kind(parent) {
-            return Some((cube, textures));
-        }
-        current = parent.to_string();
-    }
-    None
-}
-
-/// Resolves `#alias` chains down to a texture reference.
-fn resolve_texture(textures: &HashMap<String, String>, variable: &str) -> Option<String> {
-    let mut value = textures.get(variable)?.as_str();
-    for _ in 0..MAX_CHAIN {
-        match value.strip_prefix('#') {
-            Some(next) => value = textures.get(next)?.as_str(),
-            None => return Some(value.to_string()),
-        }
-    }
-    None
-}
-
-fn texture_path(reference: &str) -> String {
-    match reference.split_once(':') {
-        Some((namespace, path)) => format!("assets/{namespace}/textures/{path}.png"),
-        None => format!("assets/minecraft/textures/{reference}.png"),
-    }
-}
 
 /// Mean linear color of a texture's first frame (animated textures are
 /// vertical strips of squares); `None` when any pixel is not fully opaque.
@@ -189,11 +45,8 @@ fn block_color(
     name: &str,
     cache: &mut HashMap<String, Option<Vec3>>,
 ) -> Option<[u8; 3]> {
-    let state = layers.json(&format!("{BLOCKSTATES}{name}.json"))?;
-    let (cube, textures) = resolve_model(layers, &blockstate_model(&state)?)?;
     let mut sum = Vec3::ZERO;
-    for face in faces(cube) {
-        let path = texture_path(&resolve_texture(&textures, face)?);
+    for path in face_textures(layers, name)? {
         let mean = match cache.get(&path) {
             Some(cached) => *cached,
             None => {
@@ -218,24 +71,6 @@ struct JarColors {
     colors: BTreeMap<String, [u8; 3]>,
 }
 
-fn read_version(zip: &mut ZipArchive<File>) -> std::result::Result<(String, i64), String> {
-    let mut text = String::new();
-    zip.by_name("version.json")
-        .map_err(|_| "no version.json (is this a client jar?)".to_string())?
-        .read_to_string(&mut text)
-        .map_err(|e| e.to_string())?;
-    let json: Value = serde_json::from_str(&text).map_err(|e| format!("bad version.json: {e}"))?;
-    let id = json
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or("version.json has no id")?;
-    let world = json
-        .get("world_version")
-        .and_then(Value::as_i64)
-        .ok_or("version.json has no world_version")?;
-    Ok((id.to_string(), world))
-}
-
 /// Builds the color table from one or more client jars. Resource packs are
 /// layered on top (a later pack beats an earlier one, and all beat the jar).
 /// Colors come from the newest jar; `added` is the oldest jar that has the block.
@@ -252,12 +87,12 @@ pub fn build_table(
     let mut found = Vec::new();
     for (i, jar) in jars.iter().enumerate() {
         report.progress(Stage::Load, i as u64, jars.len() as u64);
-        let mut zip = open(jar)?;
+        let mut zip = open_zip(jar)?;
         let (id, world_version) =
             read_version(&mut zip).map_err(|m| err(format!("{}: {m}", jar.display())))?;
         let mut archives = Vec::new();
         for pack in resource_packs.iter().rev() {
-            archives.push(open(pack)?);
+            archives.push(open_zip(pack)?);
         }
         archives.push(zip);
         let layers = &mut Layers(archives);
@@ -306,123 +141,10 @@ pub fn build_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::test_jar::*;
     use crate::color::{linear_to_srgb8, srgb8_to_linear};
     use crate::error::CanteraError;
     use crate::report::NoReport;
-    use std::io::{Cursor, Write};
-    use std::path::Path;
-    use zip::write::SimpleFileOptions;
-
-    fn png(w: u32, h: u32, px: &[[u8; 4]]) -> Vec<u8> {
-        let mut img = image::RgbaImage::new(w, h);
-        for (i, p) in px.iter().enumerate() {
-            img.put_pixel(i as u32 % w, i as u32 / w, image::Rgba(*p));
-        }
-        let mut out = Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
-    }
-
-    fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
-        png(w, h, &vec![rgba; (w * h) as usize])
-    }
-
-    /// Builds a zip in a temp dir; a "jar" is just a zip with game-shaped paths.
-    struct Zip(zip::ZipWriter<Cursor<Vec<u8>>>);
-
-    impl Zip {
-        fn new() -> Self {
-            Zip(zip::ZipWriter::new(Cursor::new(Vec::new())))
-        }
-
-        fn file(&mut self, path: &str, bytes: &[u8]) {
-            self.0
-                .start_file(path, SimpleFileOptions::default())
-                .unwrap();
-            self.0.write_all(bytes).unwrap();
-        }
-
-        fn version(&mut self, id: &str, world: i64) {
-            let json = format!(r#"{{"id":"{id}","world_version":{world}}}"#);
-            self.file("version.json", json.as_bytes());
-        }
-
-        fn cube_all(&mut self, name: &str, texture: Vec<u8>) {
-            self.file(
-                &format!("assets/minecraft/blockstates/{name}.json"),
-                format!(r#"{{"variants":{{"":{{"model":"minecraft:block/{name}"}}}}}}"#).as_bytes(),
-            );
-            self.file(
-                &format!("assets/minecraft/models/block/{name}.json"),
-                format!(
-                    r#"{{"parent":"minecraft:block/cube_all","textures":{{"all":"minecraft:block/{name}"}}}}"#
-                )
-                .as_bytes(),
-            );
-            self.file(
-                &format!("assets/minecraft/textures/block/{name}.png"),
-                &texture,
-            );
-        }
-
-        fn oak_log(&mut self) {
-            self.file(
-                "assets/minecraft/blockstates/oak_log.json",
-                br#"{"variants":{
-                    "axis=x":{"model":"minecraft:block/oak_log_horizontal","x":90,"y":90},
-                    "axis=y":{"model":"minecraft:block/oak_log"},
-                    "axis=z":{"model":"minecraft:block/oak_log_horizontal","x":90}}}"#,
-            );
-            self.file(
-                "assets/minecraft/models/block/oak_log.json",
-                br#"{"parent":"minecraft:block/cube_column","textures":{
-                    "end":"minecraft:block/oak_log_top","side":"minecraft:block/oak_log"}}"#,
-            );
-            self.file(
-                "assets/minecraft/models/block/oak_log_horizontal.json",
-                br#"{"parent":"minecraft:block/cube_column_horizontal","textures":{
-                    "end":"minecraft:block/oak_log_top","side":"minecraft:block/oak_log"}}"#,
-            );
-            self.file(
-                "assets/minecraft/textures/block/oak_log_top.png",
-                &solid(2, 2, [200, 0, 0, 255]),
-            );
-            self.file(
-                "assets/minecraft/textures/block/oak_log.png",
-                &solid(2, 2, [0, 0, 200, 255]),
-            );
-        }
-
-        fn finish(self, dir: &Path, name: &str) -> PathBuf {
-            let path = dir.join(name);
-            std::fs::write(&path, self.0.finish().unwrap().into_inner()).unwrap();
-            path
-        }
-    }
-
-    /// The jar described in the plan (Task 15 step 2).
-    fn fake_jar(dir: &Path) -> PathBuf {
-        let mut z = Zip::new();
-        z.version("1.21.4", 4189);
-        z.cube_all("stone", solid(2, 2, [100, 100, 100, 255]));
-        z.oak_log();
-        z.cube_all("glass", solid(2, 2, [200, 200, 200, 128]));
-        // Not a cube: parent chain ends in an unknown model.
-        z.file(
-            "assets/minecraft/blockstates/oak_stairs.json",
-            br#"{"variants":{"":{"model":"minecraft:block/oak_stairs"}}}"#,
-        );
-        z.file(
-            "assets/minecraft/models/block/oak_stairs.json",
-            br#"{"parent":"minecraft:block/stairs","textures":{"bottom":"minecraft:block/stone"}}"#,
-        );
-        z.cube_all("sand", solid(2, 2, [220, 200, 150, 255]));
-        // Animated: 2x4 strip, the first frame is the top 2x2.
-        let mut strip = vec![[10, 10, 10, 255]; 4];
-        strip.extend(vec![[250, 250, 250, 255]; 4]);
-        z.cube_all("lava_like", png(2, 4, &strip));
-        z.finish(dir, "1.21.4.jar")
-    }
 
     fn ids(t: &BlockTable) -> Vec<&str> {
         t.blocks.iter().map(|b| b.id.as_str()).collect()
