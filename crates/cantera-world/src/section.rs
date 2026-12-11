@@ -187,7 +187,6 @@ impl Section {
 
     /// Every `from` cell becomes `to`. Only the palette changes, unless `to`
     /// is already in it; then the two entries merge.
-    #[allow(dead_code)] // first used by World::replace
     pub(crate) fn replace_all(&mut self, from: BlockId, to: BlockId) {
         if from == to {
             return;

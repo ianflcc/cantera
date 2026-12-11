@@ -25,6 +25,8 @@ pub enum CanteraError {
         reason: String,
         suggestion: Option<String>,
     },
+    #[error("invalid pattern: {0}")]
+    InvalidPattern(String),
     #[error("color table error: {0}")]
     ColorTable(String),
     #[error("cancelled")]
