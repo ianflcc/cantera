@@ -235,8 +235,7 @@ mod tests {
     use crate::report::{NoReport, Stage};
     use std::sync::Mutex;
 
-    #[path = "../../../tests/common/mod.rs"]
-    mod common;
+    use crate::test_common as common;
 
     const WOOL: [&str; 16] = [
         "white",

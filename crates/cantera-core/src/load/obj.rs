@@ -130,9 +130,7 @@ mod tests {
     use glam::Vec2;
     use std::fs;
 
-    #[path = "../../../../tests/common/mod.rs"]
-    #[allow(clippy::duplicate_mod)]
-    mod common;
+    use crate::test_common as common;
 
     #[test]
     fn obj_cube_loads() {

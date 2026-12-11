@@ -39,9 +39,7 @@ mod tests {
     use std::fs::File;
     use stl_io::{Normal, Triangle, Vertex};
 
-    #[path = "../../../../tests/common/mod.rs"]
-    #[allow(clippy::duplicate_mod)]
-    mod common;
+    use crate::test_common as common;
 
     fn assert_gray_triangle(mesh: &Mesh) {
         assert_eq!(mesh.triangles.len(), 1);

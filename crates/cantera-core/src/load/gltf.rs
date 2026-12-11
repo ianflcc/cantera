@@ -198,9 +198,7 @@ mod tests {
     use crate::report::{CollectReport, NoReport, Warning};
     use glam::{Vec2, Vec3};
 
-    #[path = "../../../../tests/common/mod.rs"]
-    #[allow(clippy::duplicate_mod)]
-    mod common;
+    use crate::test_common as common;
     use common::{GlbPrim, GlbSpec};
 
     fn bounds(mesh: &Mesh) -> (Vec3, Vec3) {

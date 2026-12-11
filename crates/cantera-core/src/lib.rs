@@ -23,6 +23,13 @@ pub mod textures;
 pub mod transform;
 pub mod version;
 
+/// Fixture writers shared with the integration tests. Declared once here:
+/// a `#[path]` inside an inline test module would have to walk through
+/// directories that do not exist, which only Windows tolerates.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+pub(crate) mod test_common;
+
 pub use blocks::{build_palette, BlockColor, BlockTable, Palette, PaletteSource, PRESETS};
 pub use edit::{BlockRef, CellChange, Edit, EditKind, EditStack, EditedGrid};
 pub use error::{CanteraError, Result};
