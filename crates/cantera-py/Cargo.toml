@@ -22,4 +22,5 @@ cantera-core = { path = "../cantera-core" }
 cantera-world = { path = "../cantera-world" }
 cantera-render = { path = "../cantera-render" }
 glam = "0.29"
+numpy = "0.30"
 pyo3 = { version = "0.30", features = ["abi3-py39"] }

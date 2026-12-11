@@ -39,7 +39,7 @@ argument type raises ``TypeError``, a wrong value ``ValueError``.
 """
 
 from os import PathLike
-from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union, overload
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union, overload
 
 __version__: str
 
@@ -435,8 +435,104 @@ class World:
         """
     def compact(self) -> None:
         """Frees memory held by sections that are all air or hold stale palette entries."""
-    def count(self, block: Optional[BlockLike] = None) -> int:
-        """How many blocks of ``block`` there are (all non-air blocks if omitted)."""
+    def count(self, block: Optional[BlockLike] = None, region: Optional[RegionLike] = None) -> int:
+        """How many blocks of ``block`` there are (all non-air blocks if omitted).
+        With ``region`` only that part is counted."""
+    def terrain(
+        self,
+        heights: Any,
+        top: Union[PatternLike, Any, None] = None,
+        fill: Union[PatternLike, Any, None] = None,
+        depth: int = 3,
+        deep: Union[PatternLike, Any, None] = None,
+        origin: Tuple[int, int] = (0, 0),
+        bottom: int = 0,
+    ) -> None:
+        """Turns a heightmap into ground (needs numpy).
+
+        ``heights`` is a 2D array ``[x][z]`` (rounded to whole blocks): the
+        ``y`` of the surface block of every column. That block is ``top``
+        (default ``grass_block``), the ``depth`` blocks under it are ``fill``
+        (``dirt``) and everything below down to ``bottom`` is ``deep``
+        (``stone``). Each can be a block, a ``mix(...)`` or a 2D array of
+        block ids shaped like ``heights`` (a biome map). ``origin`` is the
+        ``(x, z)`` of ``heights[0][0]``. Only cells from ``bottom`` up to the
+        surface are written; what is above stays.
+
+        >>> w.terrain(noise.heightmap(2000, seed=7), top="grass_block")
+        >>> sand = block_id("sand"); grass = block_id("grass_block")
+        >>> w.terrain(h, top=np.where(h < 62, sand, grass))   # beaches below the sea
+        """
+    def fill_air(self, shape: ShapeLike, pattern: PatternLike) -> None:
+        """Like ``fill``, but only air cells change: water into a valley,
+        snow into the gaps."""
+    def to_array(self, region: RegionLike) -> Any:
+        """The ids of a region as a numpy ``uint32`` array ``[x][y][z]`` (0 is
+        air; see ``block_id``). It is a copy: editing it does not change the
+        world; write it back with ``from_array``.
+
+        >>> a = w.to_array(w.bounds)
+        >>> a[a == block_id("stone")] = block_id("deepslate")
+        >>> w.from_array(a, origin=w.bounds.min)
+        """
+    def from_array(self, array: Any, origin: Optional[Coord] = None, skip_air: bool = False) -> None:
+        """Writes a 3D array of block ids ``[x][y][z]`` with its first cell at
+        ``origin`` (default ``(0, 0, 0)``). With ``skip_air=True`` the zeros
+        leave the world as it is."""
+    def heightmap(self, region: Optional[RegionLike] = None, ignore: Optional[Iterable[BlockLike]] = None, missing: int = -2147483648) -> Any:
+        """The ``y`` of the highest block of every column of ``region``
+        (default: the whole build), as an ``[x][z]`` numpy ``int32`` array.
+        Columns with nothing are ``missing``. ``ignore`` lists blocks to see
+        through (``["oak_leaves", "oak_log"]``); air always is."""
+    def highest(self, x: int, z: int, ignore: Optional[Iterable[BlockLike]] = None) -> Optional[int]:
+        """The ``y`` of the highest block at ``(x, z)``, or ``None`` for an
+        empty column. ``ignore`` as in ``heightmap``."""
+    def surface(self, x: Union[int, Tuple[int, int]], z: Optional[int] = None, ignore: Optional[Iterable[BlockLike]] = None) -> Optional[Tuple[int, int, int]]:
+        """The position just above the ground at ``(x, z)``: ``(x, highest + 1,
+        z)``, where something can stand; ``None`` for an empty column. Both
+        ``surface(x, z)`` and ``surface((x, z))`` work, so
+        ``w.paste(house, w.surface(lot))`` is a complete line."""
+    def where(self, block: BlockLike, region: Optional[RegionLike] = None) -> Any:
+        """Where a block is: an ``(N, 3)`` numpy array of positions, sorted.
+        Looks in ``region`` (default: the whole build)."""
+    def exposed(self, region: Optional[RegionLike] = None) -> Any:
+        """The visible shell of the build: an ``(N, 3)`` numpy array with every
+        block of ``region`` (default: all) that touches air."""
+    def smooth(self, region: Optional[RegionLike] = None, iterations: int = 1, ignore: Optional[Iterable[BlockLike]] = None) -> None:
+        """Blurs the ground of ``region`` (default: all) ``iterations`` times,
+        so hills lose their jagged steps. The surface block stays on top."""
+    def erode(self, region: Optional[RegionLike] = None, iterations: int = 10, talus: float = 1.0, ignore: Optional[Iterable[BlockLike]] = None) -> None:
+        """Thermal erosion: ground steeper than ``talus`` blocks per step
+        slides down into its lower neighbours, ``iterations`` times."""
+    def overlay(self, block: PatternLike, region: Optional[RegionLike] = None, depth: int = 1, ignore: Optional[Iterable[BlockLike]] = None) -> None:
+        """Replaces the top ``depth`` blocks of the ground of ``region``
+        (default: all) with ``block``: grass over dirt, snow over stone."""
+    def scatter(self, spacing: float, region: Optional[RegionLike] = None, seed: int = 0, ignore: Optional[Iterable[BlockLike]] = None) -> Any:
+        """Evenly spread random points on the ground (Poisson disk): no two
+        closer than ``spacing`` blocks. An ``(N, 3)`` numpy array of positions
+        just above the surface, ready for ``paste_many``. The same ``seed``
+        gives the same points.
+
+        >>> w.paste_many(tree, w.scatter(12, seed=1), rotate="random")
+        """
+    def road(self, points: Any, width: int = 3, block: PatternLike = "stone_bricks", y: Optional[int] = None, ignore: Optional[Iterable[BlockLike]] = None) -> None:
+        """Lays a road along ``points`` (``(x, z)`` pairs), ``width`` blocks
+        wide. It follows the ground and replaces its top block, or is flat at
+        ``y``."""
+    def paste_many(
+        self,
+        template: Union[Template, World],
+        points: Any,
+        rotate: Union[int, str, Sequence[int], None] = None,
+        mirror: Optional[str] = None,
+        seed: int = 0,
+        mode: str = "replace",
+    ) -> int:
+        """``paste`` at many places in one call: ``points`` is an ``(N, 3)``
+        array or list of positions (what ``scatter`` returns). ``rotate`` is
+        0/90/180/270, ``"random"`` (each copy turns by a quarter chosen from
+        ``seed``) or one angle per point; ``mirror`` is ``None``, ``"x"``,
+        ``"z"``, ``"xz"`` or ``"random"``. Returns how many copies were pasted."""
     def materials(self) -> List[Tuple[str, int]]:
         """The bill of materials: ``[(name, count), ...]``, most used first."""
     def stats(self) -> Stats:
@@ -550,6 +646,17 @@ def template(path: Union[str, PathLike[str]], *, anchor: Optional[Coord] = None,
     in the script sets the anchor. Results are cached by file, modification
     time and ``params``, so pasting 100 towers runs the script once.
     """
+
+def block_id(block: BlockLike) -> int:
+    """The id of a block (any state): the number ``to_array``, ``from_array``
+    and block maps use for it. 0 is air.
+
+    >>> block_id("stone") != block_id("dirt")
+    True
+    """
+
+def block_name(id: int) -> Block:
+    """The ``Block`` with this id, the inverse of ``block_id``."""
 
 def find_blocks(query: str, limit: int = 40) -> List[str]:
     """Block names containing ``query``, best matches first.

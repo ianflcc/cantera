@@ -35,8 +35,8 @@ def test_heavy_operations_release_the_gil():
     before = len(ticks)
     start = time.perf_counter()
     # Mixed pattern: the slow per-block path, a few hundred ms even in release.
-    w.box((0, 0, 0), (399, 39, 399), c.mix({"stone": 1, "dirt": 1, "glass": 1}, seed=1))
-    w.sphere((200, 20, 200), 150, c.mix({"stone": 1, "air": 1}, seed=2))
+    w.box((0, 0, 0), (799, 39, 799), c.mix({"stone": 1, "dirt": 1, "glass": 1}, seed=1))
+    w.sphere((400, 20, 400), 300, c.mix({"stone": 1, "air": 1}, seed=2))
     duration = time.perf_counter() - start
     gained = len(ticks) - before
     stop.set()

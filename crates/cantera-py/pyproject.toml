@@ -30,3 +30,4 @@ features = ["extension-module"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: the multi-second acceptance tests"]

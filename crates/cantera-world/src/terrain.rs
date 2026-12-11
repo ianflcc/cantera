@@ -82,6 +82,7 @@ impl World {
     /// `depth` blocks under it are `fill` and everything below, down to
     /// `bottom`, is `deep`. Only cells from `bottom` up to each column's
     /// height are written; what is above stays as it was.
+    #[allow(clippy::too_many_arguments)]
     pub fn terrain(
         &mut self,
         cols: Columns,
@@ -231,8 +232,7 @@ impl World {
                                 SectionKind::Uniform(b) => b,
                                 _ => cells[local(IVec3::new(x, y, z))],
                             };
-                            let at = ((x - *x_lo) as usize * ny + (y - region.min.y) as usize)
-                                * nz
+                            let at = ((x - *x_lo) as usize * ny + (y - region.min.y) as usize) * nz
                                 + (z - region.min.z) as usize;
                             slab[at] = id.index();
                         }
@@ -247,7 +247,10 @@ impl World {
     /// With `skip_air`, cells holding 0 (air) leave the world as it is.
     /// Every id must already be a known block (see [`BlockId::from_index`]).
     pub fn from_array(&mut self, ids: &[BlockId], dims: IVec3, origin: IVec3, skip_air: bool) {
-        assert_eq!(ids.len(), (dims.x as usize) * (dims.y as usize) * (dims.z as usize));
+        assert_eq!(
+            ids.len(),
+            (dims.x as usize) * (dims.y as usize) * (dims.z as usize)
+        );
         if ids.is_empty() {
             return;
         }
@@ -365,7 +368,12 @@ impl World {
                     None => !air.contains(&b),
                 };
                 if region.intersect(&full) == Some(full) {
-                    return s.counts().iter().filter(|(b, _)| want(*b)).map(|(_, n)| *n as u64).sum();
+                    return s
+                        .counts()
+                        .iter()
+                        .filter(|(b, _)| want(*b))
+                        .map(|(_, n)| *n as u64)
+                        .sum();
                 }
                 let r = full.intersect(&region).unwrap();
                 let mut n = 0u64;
@@ -457,7 +465,7 @@ impl World {
             }
             let (x, z) = cols.pos(k);
             let top = self.get(IVec3::new(x, o, z));
-            let under = if o - 1 >= y_min {
+            let under = if o > y_min {
                 self.get(IVec3::new(x, o - 1, z))
             } else {
                 top
@@ -532,7 +540,14 @@ impl World {
     /// Lays `pat` along the polyline `points` (`x`, `z`), `width` blocks
     /// wide. Without `y` the road follows the ground, replacing its top
     /// block; with `y` it is flat at that height.
-    pub fn road(&mut self, points: &[IVec2], width: i32, pat: &Pattern, y: Option<i32>, ignore: &[BlockId]) {
+    pub fn road(
+        &mut self,
+        points: &[IVec2],
+        width: i32,
+        pat: &Pattern,
+        y: Option<i32>,
+        ignore: &[BlockId],
+    ) {
         let r = (width.max(1) as f64 - 1.0) / 2.0;
         let reach = r.ceil() as i32;
         let mut columns: FxHashSet<(i32, i32)> = FxHashSet::default();
@@ -552,7 +567,10 @@ impl World {
             }
         }
         let skip = skip_set(ignore);
-        let (lo, hi) = (self.bounds().map_or(0, |b| b.min.y), self.bounds().map_or(0, |b| b.max.y));
+        let (lo, hi) = (
+            self.bounds().map_or(0, |b| b.min.y),
+            self.bounds().map_or(0, |b| b.max.y),
+        );
         let mut cells: Vec<(IVec3, BlockId)> = columns
             .into_iter()
             .filter_map(|(x, z)| {
@@ -574,9 +592,23 @@ impl World {
     /// Poisson-disk points over the ground of `region`: no two closer than
     /// `min_dist`, each as the position just above the surface. Columns with
     /// no ground are dropped. The same seed gives the same points.
-    pub fn scatter(&self, region: IBox, min_dist: f64, seed: u64, ignore: &[BlockId]) -> Vec<IVec3> {
+    pub fn scatter(
+        &self,
+        region: IBox,
+        min_dist: f64,
+        seed: u64,
+        ignore: &[BlockId],
+    ) -> Vec<IVec3> {
         let s = region.size();
-        let pts = poisson(s.x as f64, s.z as f64, min_dist, seed);
+        // Points are rounded to block positions, which can bring two of them
+        // up to sqrt(2) closer: sample with that much margin so `min_dist`
+        // holds between the blocks.
+        let pts = poisson(
+            s.x as f64,
+            s.z as f64,
+            min_dist + std::f64::consts::SQRT_2,
+            seed,
+        );
         let skip = skip_set(ignore);
         pts.into_iter()
             .filter_map(|(px, pz)| {
@@ -652,7 +684,13 @@ fn slide(cols: &Columns, h: &[f32], talus: f32) -> Vec<f32> {
 fn round_heights(h: &[f32], old: &[i32]) -> Vec<i32> {
     h.iter()
         .zip(old)
-        .map(|(&v, &o)| if o == NO_HEIGHT { NO_HEIGHT } else { v.round() as i32 })
+        .map(|(&v, &o)| {
+            if o == NO_HEIGHT {
+                NO_HEIGHT
+            } else {
+                v.round() as i32
+            }
+        })
         .collect()
 }
 
@@ -674,11 +712,17 @@ pub fn poisson(w: f64, h: f64, r: f64, seed: u64) -> Vec<(f64, f64)> {
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
     let cell = r / std::f64::consts::SQRT_2;
-    let (gw, gh) = ((w / cell).ceil() as usize + 1, (h / cell).ceil() as usize + 1);
+    let (gw, gh) = (
+        (w / cell).ceil() as usize + 1,
+        (h / cell).ceil() as usize + 1,
+    );
     let mut grid = vec![usize::MAX; gw * gh];
     let mut points: Vec<(f64, f64)> = Vec::new();
     let mut active: Vec<usize> = Vec::new();
-    let add = |p: (f64, f64), grid: &mut [usize], points: &mut Vec<(f64, f64)>, active: &mut Vec<usize>| {
+    let add = |p: (f64, f64),
+               grid: &mut [usize],
+               points: &mut Vec<(f64, f64)>,
+               active: &mut Vec<usize>| {
         grid[(p.0 / cell) as usize * gh + (p.1 / cell) as usize] = points.len();
         active.push(points.len());
         points.push(p);
@@ -742,7 +786,12 @@ mod tests {
     }
 
     fn cols(nx: usize, nz: usize) -> Columns {
-        Columns { x0: 0, z0: 0, nx, nz }
+        Columns {
+            x0: 0,
+            z0: 0,
+            nx,
+            nz,
+        }
     }
 
     #[test]
@@ -752,7 +801,15 @@ mod tests {
         let heights: Vec<i32> = (0..20)
             .flat_map(|i| (0..20).map(move |_| if i < 10 { 5 } else { 40 }))
             .collect();
-        w.terrain(cols(20, 20), &heights, 0, &solid("grass_block"), &solid("dirt"), 3, &solid("stone"));
+        w.terrain(
+            cols(20, 20),
+            &heights,
+            0,
+            &solid("grass_block"),
+            &solid("dirt"),
+            3,
+            &solid("stone"),
+        );
         for (x, h) in [(2, 5), (15, 40)] {
             assert_eq!(&*w.get(IVec3::new(x, h, 3)).name(), "minecraft:grass_block");
             assert_eq!(&*w.get(IVec3::new(x, h - 1, 3)).name(), "minecraft:dirt");
@@ -772,8 +829,18 @@ mod tests {
         let mut w = World::new();
         let sand = block("sand");
         let grass = block("grass_block");
-        let top: Vec<BlockId> = (0..16).flat_map(|i| (0..16).map(move |_| if i < 8 { sand } else { grass })).collect();
-        w.terrain(cols(16, 16), &vec![10; 256], 0, &Layer::PerColumn(top), &solid("dirt"), 2, &solid("stone"));
+        let top: Vec<BlockId> = (0..16)
+            .flat_map(|i| (0..16).map(move |_| if i < 8 { sand } else { grass }))
+            .collect();
+        w.terrain(
+            cols(16, 16),
+            &vec![10; 256],
+            0,
+            &Layer::PerColumn(top),
+            &solid("dirt"),
+            2,
+            &solid("stone"),
+        );
         assert_eq!(w.get(IVec3::new(3, 10, 5)), sand);
         assert_eq!(w.get(IVec3::new(12, 10, 5)), grass);
     }
@@ -783,7 +850,15 @@ mod tests {
         let mut w = World::new();
         w.set(IVec3::new(2, 30, 2), block("glass"));
         w.set(IVec3::new(99, 5, 99), block("glass"));
-        w.terrain(cols(8, 8), &vec![10; 64], 0, &solid("grass_block"), &solid("dirt"), 1, &solid("stone"));
+        w.terrain(
+            cols(8, 8),
+            &vec![10; 64],
+            0,
+            &solid("grass_block"),
+            &solid("dirt"),
+            1,
+            &solid("stone"),
+        );
         assert_eq!(&*w.get(IVec3::new(2, 30, 2)).name(), "minecraft:glass");
         assert_eq!(&*w.get(IVec3::new(99, 5, 99)).name(), "minecraft:glass");
     }
@@ -801,10 +876,18 @@ mod tests {
             let d = p - region.min;
             arr[(d.x as usize * size.y as usize + d.y as usize) * size.z as usize + d.z as usize]
         };
-        for p in [IVec3::new(-3, 2, -7), IVec3::new(7, 8, 1), IVec3::new(27, 18, 9), IVec3::new(0, 10, 0)] {
+        for p in [
+            IVec3::new(-3, 2, -7),
+            IVec3::new(7, 8, 1),
+            IVec3::new(27, 18, 9),
+            IVec3::new(0, 10, 0),
+        ] {
             assert_eq!(at(p), w.get(p).index(), "{p}");
         }
-        let ids: Vec<BlockId> = arr.iter().map(|&i| BlockId::from_index(i).unwrap()).collect();
+        let ids: Vec<BlockId> = arr
+            .iter()
+            .map(|&i| BlockId::from_index(i).unwrap())
+            .collect();
         let mut copy = World::new();
         copy.from_array(&ids, size.as_ivec3(), region.min, false);
         assert_eq!(copy.to_array(region), arr);
@@ -825,16 +908,24 @@ mod tests {
     #[test]
     fn column_tops_see_through_what_is_ignored() {
         let mut w = World::new();
-        w.terrain(cols(4, 4), &vec![10; 16], 0, &solid("grass_block"), &solid("dirt"), 1, &solid("stone"));
+        w.terrain(
+            cols(4, 4),
+            &[10; 16],
+            0,
+            &solid("grass_block"),
+            &solid("dirt"),
+            1,
+            &solid("stone"),
+        );
         w.set(IVec3::new(1, 11, 1), block("oak_log"));
         w.set(IVec3::new(1, 12, 1), block("oak_leaves"));
         let none = skip_set(&[]);
         let leaves = skip_set(&[block("oak_leaves"), block("oak_log")]);
         let all = w.column_tops(cols(4, 4), 0, 100, &none);
-        assert_eq!(all[1 * 4 + 1], 12);
+        assert_eq!(all[4 + 1], 12);
         assert_eq!(all[0], 10);
         let seen = w.column_tops(cols(4, 4), 0, 100, &leaves);
-        assert_eq!(seen[1 * 4 + 1], 10);
+        assert_eq!(seen[4 + 1], 10);
         assert_eq!(w.column_tops(cols(2, 2), 20, 30, &none), vec![NO_HEIGHT; 4]);
     }
 
@@ -868,7 +959,15 @@ mod tests {
         let mut w = World::new();
         let mut h = vec![10; 15 * 15];
         h[7 * 15 + 7] = 20;
-        w.terrain(cols(15, 15), &h, 0, &solid("grass_block"), &solid("dirt"), 2, &solid("stone"));
+        w.terrain(
+            cols(15, 15),
+            &h,
+            0,
+            &solid("grass_block"),
+            &solid("dirt"),
+            2,
+            &solid("stone"),
+        );
         let region = IBox::new(IVec3::ZERO, IVec3::new(14, 40, 14));
         w.smooth(region, 2, &[]);
         let s = skip_set(&[]);
@@ -877,7 +976,11 @@ mod tests {
         assert!(tops.iter().all(|&t| t >= 10));
         for k in [0usize, 7 * 15 + 7, 100] {
             let (x, z) = ((k / 15) as i32, (k % 15) as i32);
-            assert_eq!(&*w.get(IVec3::new(x, tops[k], z)).name(), "minecraft:grass_block", "{k}");
+            assert_eq!(
+                &*w.get(IVec3::new(x, tops[k], z)).name(),
+                "minecraft:grass_block",
+                "{k}"
+            );
         }
     }
 
@@ -886,18 +989,37 @@ mod tests {
         let mut w = World::new();
         let mut h = vec![10; 21 * 21];
         h[10 * 21 + 10] = 30;
-        w.terrain(cols(21, 21), &h, 0, &solid("grass_block"), &solid("dirt"), 2, &solid("stone"));
+        w.terrain(
+            cols(21, 21),
+            &h,
+            0,
+            &solid("grass_block"),
+            &solid("dirt"),
+            2,
+            &solid("stone"),
+        );
         let region = IBox::new(IVec3::ZERO, IVec3::new(20, 40, 20));
         w.erode(region, 10, 1.0, &[]);
         let tops = w.column_tops(cols(21, 21), 0, 40, &skip_set(&[]));
         assert!(tops[10 * 21 + 10] < 30);
-        assert!(tops[10 * 21 + 11] > 10, "the material went to the neighbours");
+        assert!(
+            tops[10 * 21 + 11] > 10,
+            "the material went to the neighbours"
+        );
     }
 
     #[test]
     fn overlay_replaces_the_top_layers() {
         let mut w = World::new();
-        w.terrain(cols(6, 6), &vec![8; 36], 0, &solid("stone"), &solid("stone"), 2, &solid("stone"));
+        w.terrain(
+            cols(6, 6),
+            &[8; 36],
+            0,
+            &solid("stone"),
+            &solid("stone"),
+            2,
+            &solid("stone"),
+        );
         let region = IBox::new(IVec3::ZERO, IVec3::new(5, 20, 5));
         w.overlay(region, &Pattern::Block(block("snow_block")), 2, &[]);
         assert_eq!(&*w.get(IVec3::new(2, 8, 2)).name(), "minecraft:snow_block");
@@ -922,10 +1044,24 @@ mod tests {
     #[test]
     fn scatter_lands_on_the_ground() {
         let mut w = World::new();
-        w.terrain(cols(60, 60), &vec![12; 3600], 0, &solid("grass_block"), &solid("dirt"), 2, &solid("stone"));
+        w.terrain(
+            cols(60, 60),
+            &vec![12; 3600],
+            0,
+            &solid("grass_block"),
+            &solid("dirt"),
+            2,
+            &solid("stone"),
+        );
         let region = IBox::new(IVec3::ZERO, IVec3::new(59, 40, 59));
         let pts = w.scatter(region, 5.0, 4, &[]);
-        assert!(pts.len() > 30);
+        assert!(pts.len() > 20);
+        for (i, p) in pts.iter().enumerate() {
+            for q in &pts[i + 1..] {
+                let d = (p.x - q.x).pow(2) + (p.z - q.z).pow(2);
+                assert!(d >= 25, "{p} and {q} are closer than 5 blocks");
+            }
+        }
         assert!(pts.iter().all(|p| p.y == 13 && region.contains(*p)));
         // Off the ground: nothing to land on.
         let sky = IBox::new(IVec3::new(0, 30, 0), IVec3::new(59, 40, 59));
@@ -935,27 +1071,73 @@ mod tests {
     #[test]
     fn a_road_follows_the_ground_or_stays_flat() {
         let mut w = World::new();
-        let heights: Vec<i32> = (0..40).flat_map(|i| (0..40).map(move |_| 10 + i / 10)).collect();
-        w.terrain(cols(40, 40), &heights, 0, &solid("grass_block"), &solid("dirt"), 2, &solid("stone"));
+        let heights: Vec<i32> = (0..40)
+            .flat_map(|i| (0..40).map(move |_| 10 + i / 10))
+            .collect();
+        w.terrain(
+            cols(40, 40),
+            &heights,
+            0,
+            &solid("grass_block"),
+            &solid("dirt"),
+            2,
+            &solid("stone"),
+        );
         let road = Pattern::Block(block("stone_bricks"));
-        w.road(&[IVec2::new(2, 20), IVec2::new(37, 20)], 3, &road, None, &[]);
-        assert_eq!(&*w.get(IVec3::new(5, 10, 20)).name(), "minecraft:stone_bricks");
-        assert_eq!(&*w.get(IVec3::new(35, 13, 21)).name(), "minecraft:stone_bricks");
-        assert_eq!(&*w.get(IVec3::new(5, 10, 23)).name(), "minecraft:grass_block");
-        w.road(&[IVec2::new(2, 5), IVec2::new(37, 5)], 1, &road, Some(30), &[]);
-        assert_eq!(&*w.get(IVec3::new(20, 30, 5)).name(), "minecraft:stone_bricks");
+        w.road(
+            &[IVec2::new(2, 20), IVec2::new(37, 20)],
+            3,
+            &road,
+            None,
+            &[],
+        );
+        assert_eq!(
+            &*w.get(IVec3::new(5, 10, 20)).name(),
+            "minecraft:stone_bricks"
+        );
+        assert_eq!(
+            &*w.get(IVec3::new(35, 13, 21)).name(),
+            "minecraft:stone_bricks"
+        );
+        assert_eq!(
+            &*w.get(IVec3::new(5, 10, 23)).name(),
+            "minecraft:grass_block"
+        );
+        w.road(
+            &[IVec2::new(2, 5), IVec2::new(37, 5)],
+            1,
+            &road,
+            Some(30),
+            &[],
+        );
+        assert_eq!(
+            &*w.get(IVec3::new(20, 30, 5)).name(),
+            "minecraft:stone_bricks"
+        );
     }
 
     #[test]
     fn fill_air_only_touches_air() {
         let mut w = World::new();
         w.box_for_test(IVec3::new(0, 0, 0), IVec3::new(9, 4, 9), "stone");
-        w.fill_air(&Cuboid(IBox::new(IVec3::ZERO, IVec3::new(9, 9, 9))), &Pattern::Block(block("water")));
+        w.fill_air(
+            &Cuboid(IBox::new(IVec3::ZERO, IVec3::new(9, 9, 9))),
+            &Pattern::Block(block("water")),
+        );
         assert_eq!(&*w.get(IVec3::new(3, 2, 3)).name(), "minecraft:stone");
         assert_eq!(&*w.get(IVec3::new(3, 7, 3)).name(), "minecraft:water");
         // A whole empty section turns to water in one step.
-        w.fill_air(&Cuboid(IBox::new(IVec3::new(100, 0, 0), IVec3::new(131, 15, 15))), &Pattern::Block(block("water")));
-        assert_eq!(w.count_in(IBox::new(IVec3::new(100, 0, 0), IVec3::new(131, 15, 15)), Some(block("water"))), 32 * 16 * 16);
+        w.fill_air(
+            &Cuboid(IBox::new(IVec3::new(100, 0, 0), IVec3::new(131, 15, 15))),
+            &Pattern::Block(block("water")),
+        );
+        assert_eq!(
+            w.count_in(
+                IBox::new(IVec3::new(100, 0, 0), IVec3::new(131, 15, 15)),
+                Some(block("water"))
+            ),
+            32 * 16 * 16
+        );
     }
 
     impl World {
@@ -969,7 +1151,15 @@ mod tests {
         let mut w = World::new();
         let n = 512usize;
         let heights = vec![64; n * n];
-        w.terrain(cols(n, n), &heights, 0, &solid("grass_block"), &solid("dirt"), 3, &solid("stone"));
+        w.terrain(
+            cols(n, n),
+            &heights,
+            0,
+            &solid("grass_block"),
+            &solid("dirt"),
+            3,
+            &solid("stone"),
+        );
         // 512² columns, 5 sections tall: a handful of bytes per column (2000² would be ~32 MB).
         assert!(w.memory_bytes() < n * n * 16, "{}", w.memory_bytes());
     }

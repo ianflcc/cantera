@@ -9,6 +9,7 @@ mod pattern;
 mod render;
 mod shapes;
 mod template;
+mod terrain;
 mod world;
 
 use pyo3::prelude::*;
@@ -32,6 +33,9 @@ fn _cantera(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(template::from_model, m)?)?;
     m.add_class::<world::PySaveSummary>()?;
     m.add_function(wrap_pyfunction!(pattern::mix, m)?)?;
+    m.add_function(wrap_pyfunction!(terrain::block_id, m)?)?;
+    m.add_function(wrap_pyfunction!(terrain::block_name, m)?)?;
+    m.add_function(wrap_pyfunction!(terrain::noise_grid, m)?)?;
     m.add_function(wrap_pyfunction!(block::find_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(block::block_info, m)?)?;
     m.add_function(wrap_pyfunction!(block::versions, m)?)?;

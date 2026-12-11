@@ -195,6 +195,23 @@ juego queda para la aceptación manual.
 simples, ríos y 1000 árboles en pocos segundos, y ningún paso necesita un
 bucle Python sobre bloques.
 
+**Estado: completada (2026-12-11).** Hecho: `World.terrain` (heightmap o mapa de
+biomas por columna), `to_array` / `from_array`, ruido en Rust (`c.noise`:
+Perlin, simplex, Worley, FBM, `heightmap`, `rivers`), `heightmap`, `highest`,
+`surface`, `where`, `count(region=)`, `exposed`, `smooth`, `erode`, `overlay`,
+`scatter` (Poisson disk), `road`, `fill_air`, `paste_many` y `c.layout`
+(`grid`, `lots`). Medido en esta máquina: el script de aceptación (2000×2000
+con tres biomas, ríos, agua y 1000 árboles con rotación aleatoria) tarda
+~0.7 s y el mundo ocupa mucho menos de 500 MB (`tests/test_terrain.py`).
+
+**Decisión (vistas numpy):** la hoja de ruta hablaba de vistas sin copia por
+buffer protocol. Las secciones se guardan con paleta e índices empaquetados en
+bits, así que no existe un buffer `uint32` contiguo que mostrar; además
+PyO3 con `abi3-py39` no ofrece el buffer protocol. `to_array` y `from_array`
+copian, en paralelo y sin el GIL; el cuello de botella real es el almacenamiento,
+no esa copia. `spacing` de `scatter` se garantiza **entre bloques** (se muestrea
+con un margen de √2 porque las posiciones se redondean).
+
 ---
 
 ## Fase 6: herramientas para el agente

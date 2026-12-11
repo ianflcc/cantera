@@ -7,6 +7,7 @@ use crate::pattern::to_pattern;
 use crate::render::{self, PyImage, RenderCache};
 use crate::shapes::{check_length, parse_axis, to_shape, AnyShape};
 use crate::template::{to_template, PyTemplate};
+use crate::terrain;
 use cantera_core::version::McVersion;
 use cantera_core::version::{find, latest};
 use cantera_core::CollectReport;
@@ -50,7 +51,7 @@ impl PyWorld {
     }
 }
 
-fn too_big(shape: &impl Shape, call: &str) -> PyResult<()> {
+pub(crate) fn too_big(shape: &impl Shape, call: &str) -> PyResult<()> {
     let b = shape.bounds();
     let (lo, hi): (IVec3, IVec3) = (b.min >> 4, b.max >> 4);
     let sections = (hi - lo + IVec3::ONE).as_dvec3().element_product();
@@ -463,6 +464,330 @@ impl PyWorld {
         Ok(PyBox(b))
     }
 
+    /// Turns a heightmap into ground.
+    ///
+    /// `heights` is a 2D array `[x][z]` (numpy, rounded to whole blocks): the
+    /// `y` of the surface block of every column. That block is `top`, the
+    /// `depth` blocks under it are `fill` and everything below down to
+    /// `bottom` is `deep`. Each can be a block, a `mix(...)` or a 2D array
+    /// of block ids shaped like `heights` (a biome map: `sand` here, `grass`
+    /// there). `origin` is the `(x, z)` of `heights[0][0]`. Only cells from
+    /// `bottom` up to the surface are written; what is above stays.
+    #[pyo3(signature = (heights, top=None, fill=None, depth=3, deep=None, origin=(0, 0), bottom=0))]
+    #[allow(clippy::too_many_arguments)]
+    fn terrain<'py>(
+        &mut self,
+        py: Python<'py>,
+        heights: &Bound<'py, PyAny>,
+        top: Option<&Bound<'py, PyAny>>,
+        fill: Option<&Bound<'py, PyAny>>,
+        depth: i64,
+        deep: Option<&Bound<'py, PyAny>>,
+        origin: (i64, i64),
+        bottom: i64,
+    ) -> PyResult<()> {
+        let name = |given: Option<&Bound<'py, PyAny>>, default: &str| match given {
+            Some(g) if !g.is_none() => g.clone(),
+            _ => pyo3::types::PyString::new(py, default).into_any(),
+        };
+        terrain::terrain(
+            py,
+            &mut self.inner,
+            heights,
+            &name(top, "grass_block"),
+            &name(fill, "dirt"),
+            depth,
+            &name(deep, "stone"),
+            origin,
+            bottom,
+        )
+    }
+
+    /// Like `fill`, but only air cells change: water into a valley, snow
+    /// into the gaps.
+    fn fill_air(
+        &mut self,
+        py: Python<'_>,
+        shape: &Bound<'_, PyAny>,
+        pattern: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.fill_air";
+        let shape = to_shape(shape, "shape").map_err(|e| with_call(py, CALL, "shape", e))?;
+        let pattern = to_pattern(pattern, "World.fill_air(pattern)")?;
+        too_big(&shape, CALL)?;
+        terrain::fill_air(py, &mut self.inner, &shape, &pattern);
+        Ok(())
+    }
+
+    /// The ids of a region as a numpy `uint32` array `[x][y][z]` (0 is air;
+    /// see `block_id`). It is a copy: editing it does not change the world;
+    /// write it back with `from_array`.
+    fn to_array<'py>(
+        &self,
+        py: Python<'py>,
+        region: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        terrain::to_array(py, &self.inner, region)
+    }
+
+    /// Writes a 3D array of block ids `[x][y][z]` with its first cell at
+    /// `origin`. With `skip_air=True` the zeros leave the world as it is.
+    #[pyo3(signature = (array, origin=None, skip_air=false))]
+    #[allow(clippy::wrong_self_convention)]
+    fn from_array(
+        &mut self,
+        py: Python<'_>,
+        array: &Bound<'_, PyAny>,
+        origin: Option<&Bound<'_, PyAny>>,
+        skip_air: bool,
+    ) -> PyResult<()> {
+        let origin = match origin.filter(|o| !o.is_none()) {
+            Some(o) => {
+                ivec3(o, "origin").map_err(|e| with_call(py, "World.from_array", "origin", e))?
+            }
+            None => IVec3::ZERO,
+        };
+        terrain::from_array(py, &mut self.inner, array, origin, skip_air)
+    }
+
+    /// The `y` of the highest block of every column of `region` (default:
+    /// the whole build), as an `[x][z]` numpy `int32` array. Columns with
+    /// nothing are `missing`. `ignore` lists blocks to see through
+    /// (`["oak_leaves", "oak_log"]`); air always is.
+    #[pyo3(signature = (region=None, ignore=None, missing=i32::MIN))]
+    fn heightmap<'py>(
+        &self,
+        py: Python<'py>,
+        region: Option<&Bound<'py, PyAny>>,
+        ignore: Option<&Bound<'py, PyAny>>,
+        missing: i32,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        terrain::heightmap(py, &self.inner, region, ignore, missing)
+    }
+
+    /// The `y` of the highest block at `(x, z)`, or `None` for an empty
+    /// column. `ignore` as in `heightmap`.
+    #[pyo3(signature = (x, z, ignore=None))]
+    fn highest(&self, x: i64, z: i64, ignore: Option<&Bound<'_, PyAny>>) -> PyResult<Option<i32>> {
+        let ignore = terrain::ignore_list(ignore, "World.highest")?;
+        terrain::highest(&self.inner, x, z, &ignore)
+    }
+
+    /// The position just above the ground at `(x, z)`: `(x, highest + 1, z)`,
+    /// where something can stand. `None` for an empty column. Both
+    /// `surface(x, z)` and `surface((x, z))` work.
+    #[pyo3(signature = (x, z=None, ignore=None))]
+    fn surface(
+        &self,
+        x: &Bound<'_, PyAny>,
+        z: Option<i64>,
+        ignore: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Option<(i64, i64, i64)>> {
+        let (x, z): (i64, i64) = match z {
+            Some(z) => (x.extract()?, z),
+            None => x.extract().map_err(|_| {
+                PyValueError::new_err("World.surface: give x and z, or one (x, z) pair")
+            })?,
+        };
+        let ignore = terrain::ignore_list(ignore, "World.surface")?;
+        let top = terrain::highest(&self.inner, x, z, &ignore)?;
+        Ok(top.map(|y| (x, y as i64 + 1, z)))
+    }
+
+    /// Where a block is: an `(N, 3)` numpy array of positions, sorted. Looks
+    /// in `region` (default: the whole build).
+    #[pyo3(name = "where", signature = (block, region=None))]
+    fn where_<'py>(
+        &self,
+        py: Python<'py>,
+        block: &Bound<'py, PyAny>,
+        region: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        terrain::find(py, &self.inner, block, region)
+    }
+
+    /// The visible shell of the build: an `(N, 3)` numpy array with every
+    /// block of `region` (default: all) that touches air.
+    #[pyo3(signature = (region=None))]
+    fn exposed<'py>(
+        &self,
+        py: Python<'py>,
+        region: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        terrain::exposed(py, &self.inner, region)
+    }
+
+    /// Blurs the ground of `region` (default: all) `iterations` times, so
+    /// hills lose their jagged steps. The surface block stays on top.
+    #[pyo3(signature = (region=None, iterations=1, ignore=None))]
+    fn smooth(
+        &mut self,
+        py: Python<'_>,
+        region: Option<&Bound<'_, PyAny>>,
+        iterations: u32,
+        ignore: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        terrain::smooth(py, &mut self.inner, region, iterations, ignore)
+    }
+
+    /// Thermal erosion: ground steeper than `talus` blocks per step slides
+    /// down into its lower neighbours, `iterations` times.
+    #[pyo3(signature = (region=None, iterations=10, talus=1.0, ignore=None))]
+    fn erode(
+        &mut self,
+        py: Python<'_>,
+        region: Option<&Bound<'_, PyAny>>,
+        iterations: u32,
+        talus: f64,
+        ignore: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        terrain::erode(py, &mut self.inner, region, iterations, talus, ignore)
+    }
+
+    /// Replaces the top `depth` blocks of the ground of `region` (default:
+    /// all) with `block`: grass over dirt, snow over stone.
+    #[pyo3(signature = (block, region=None, depth=1, ignore=None))]
+    fn overlay(
+        &mut self,
+        py: Python<'_>,
+        block: &Bound<'_, PyAny>,
+        region: Option<&Bound<'_, PyAny>>,
+        depth: i64,
+        ignore: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        terrain::overlay(py, &mut self.inner, block, region, depth, ignore)
+    }
+
+    /// Evenly spread random points on the ground (Poisson disk): no two
+    /// closer than `spacing` blocks. An `(N, 3)` numpy array of positions
+    /// just above the surface, ready for `paste_many`. The same `seed` gives
+    /// the same points.
+    #[pyo3(signature = (spacing, region=None, seed=0, ignore=None))]
+    fn scatter<'py>(
+        &self,
+        py: Python<'py>,
+        spacing: f64,
+        region: Option<&Bound<'py, PyAny>>,
+        seed: u64,
+        ignore: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        terrain::scatter(py, &self.inner, spacing, region, seed, ignore)
+    }
+
+    /// Lays a road along `points` (`(x, z)` pairs), `width` blocks wide. It
+    /// follows the ground and replaces its top block, or is flat at `y`.
+    #[pyo3(signature = (points, width=3, block=None, y=None, ignore=None))]
+    fn road(
+        &mut self,
+        py: Python<'_>,
+        points: &Bound<'_, PyAny>,
+        width: i64,
+        block: Option<&Bound<'_, PyAny>>,
+        y: Option<i64>,
+        ignore: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let default = pyo3::types::PyString::new(py, "stone_bricks").into_any();
+        terrain::road(
+            py,
+            &mut self.inner,
+            points,
+            width,
+            block.unwrap_or(&default),
+            y,
+            ignore,
+        )
+    }
+
+    /// `paste` at many places in one call: `points` is an `(N, 3)` array or
+    /// list of positions (what `scatter` returns). `rotate` is 0/90/180/270,
+    /// `"random"` (each copy turns by a quarter chosen from `seed`) or one
+    /// angle per point; `mirror` is `None`, `"x"`, `"z"`, `"xz"` or
+    /// `"random"`. The same `seed` always builds the same thing. Returns how
+    /// many copies were pasted.
+    #[pyo3(signature = (template, points, rotate=None, mirror=None, seed=0, mode="replace"))]
+    fn paste_many(
+        slf: &Bound<'_, Self>,
+        template: &Bound<'_, PyAny>,
+        points: &Bound<'_, PyAny>,
+        rotate: Option<&Bound<'_, PyAny>>,
+        mirror: Option<&Bound<'_, PyAny>>,
+        seed: u64,
+        mode: &str,
+    ) -> PyResult<usize> {
+        const CALL: &str = "World.paste_many";
+        let py = slf.py();
+        let t = to_template(template)?;
+        let at = terrain::points3(points, CALL, "points")?;
+        let m = crate::template::mode(mode)?;
+        let turns: Vec<i64> = match rotate.filter(|r| !r.is_none()) {
+            None => vec![0; at.len()],
+            Some(r) if r.is_instance_of::<pyo3::types::PyString>() => {
+                if r.extract::<String>()? != "random" {
+                    return Err(PyValueError::new_err(format!(
+                        "{CALL}(rotate): use 0, 90, 180, 270, \"random\" or one angle per point"
+                    )));
+                }
+                let mut rng = terrain::Rng::new(seed);
+                (0..at.len()).map(|_| 90 * rng.below(4) as i64).collect()
+            }
+            Some(r) => match r.extract::<i64>() {
+                Ok(angle) => vec![angle; at.len()],
+                Err(_) => {
+                    let list = if r.hasattr("tolist")? {
+                        r.call_method0("tolist")?
+                    } else {
+                        r.clone()
+                    };
+                    let angles: Vec<i64> = list.extract().map_err(|_| {
+                        PyValueError::new_err(format!(
+                            "{CALL}(rotate): expected an angle or one angle per point"
+                        ))
+                    })?;
+                    if angles.len() != at.len() {
+                        return Err(PyValueError::new_err(format!(
+                            "{CALL}(rotate): {} angles for {} points",
+                            angles.len(),
+                            at.len()
+                        )));
+                    }
+                    angles
+                }
+            },
+        };
+        let mirrors: Vec<Option<&'static str>> = match mirror.filter(|m| !m.is_none()) {
+            None => vec![None; at.len()],
+            Some(m) => match m.extract::<String>()?.as_str() {
+                "random" => {
+                    let mut rng = terrain::Rng::new(seed ^ 0xA5A5_5A5A);
+                    (0..at.len())
+                        .map(|_| [None, Some("x"), Some("z"), Some("xz")][rng.below(4)])
+                        .collect()
+                }
+                "x" => vec![Some("x"); at.len()],
+                "z" => vec![Some("z"); at.len()],
+                "xz" => vec![Some("xz"); at.len()],
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "{CALL}(mirror): use None, \"x\", \"z\", \"xz\" or \"random\""
+                    )))
+                }
+            },
+        };
+        let orients = turns
+            .iter()
+            .zip(&mirrors)
+            .map(|(&r, &mi)| crate::template::orient(r, mi))
+            .collect::<PyResult<Vec<_>>>()?;
+        let mut this = slf.try_borrow_mut()?;
+        let world = &mut this.inner;
+        py.detach(|| {
+            for (p, o) in at.iter().zip(&orients) {
+                world.paste(&t, *p, *o, m);
+            }
+        });
+        Ok(at.len())
+    }
+
     /// A picture of the build, to see what you made.
     ///
     /// `view` is `"iso"` (from a corner: `angle` 0-3 or `"ne"`, `"se"`,
@@ -540,9 +865,19 @@ impl PyWorld {
     }
 
     /// How many blocks of `block` there are (all non-air blocks if omitted).
-    #[pyo3(signature = (block=None))]
-    fn count(&self, py: Python<'_>, block: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
-        let Some(block) = block else {
+    ///
+    /// With `region` (a `Box` or two corners) only that part is counted.
+    #[pyo3(signature = (block=None, region=None))]
+    fn count(
+        &self,
+        py: Python<'_>,
+        block: Option<&Bound<'_, PyAny>>,
+        region: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<u64> {
+        if let Some(region) = region.filter(|r| !r.is_none()) {
+            return terrain::count_in(py, &self.inner, block.filter(|b| !b.is_none()), region);
+        }
+        let Some(block) = block.filter(|b| !b.is_none()) else {
             return Ok(py.detach(|| self.inner.total_blocks()));
         };
         let id = to_block(block, "World.count(block)")?;

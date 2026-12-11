@@ -32,13 +32,16 @@ from ._cantera import (
     VersionError,
     World,
     __version__,
+    block_id,
     block_info,
+    block_name,
     find_blocks,
     from_model,
     load,
     mix,
     versions,
 )
+from . import layout, noise
 from ._template import template
 
 __all__ = [
@@ -62,11 +65,15 @@ __all__ = [
     "VersionError",
     "World",
     "__version__",
+    "block_id",
     "block_info",
+    "block_name",
     "find_blocks",
     "from_model",
+    "layout",
     "load",
     "mix",
+    "noise",
     "template",
     "versions",
 ]
