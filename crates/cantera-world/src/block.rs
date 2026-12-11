@@ -61,10 +61,14 @@ pub(crate) fn intern_unchecked(id: &str) -> BlockId {
 }
 
 fn suggest(base: &str) -> Option<String> {
+    // Without the namespace: every id shares `minecraft:`, which would make
+    // any short unknown name "similar" to any short block.
+    let bare = |id: &str| id.strip_prefix("minecraft:").unwrap_or(id).to_string();
+    let base = bare(base);
     BlockRegistry::bundled()
         .blocks
         .iter()
-        .map(|b| (strsim::jaro_winkler(base, &b.id), &b.id))
+        .map(|b| (strsim::jaro_winkler(&base, &bare(&b.id)), &b.id))
         .filter(|(score, _)| *score >= SUGGEST_MIN)
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, id)| id.clone())
@@ -173,6 +177,14 @@ mod tests {
         );
         let (_, none) = invalid("qqqqqqqqqqqq");
         assert_eq!(none, None);
+        // The shared `minecraft:` prefix must not make short names similar.
+        for name in ["nope", "zzz", "foo", "xyz"] {
+            assert_eq!(invalid(name).1, None, "{name}");
+        }
+        assert_eq!(
+            invalid("oak_planks_").1.as_deref(),
+            Some("minecraft:oak_planks")
+        );
     }
 
     #[test]

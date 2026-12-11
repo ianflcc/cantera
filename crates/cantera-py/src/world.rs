@@ -250,19 +250,21 @@ impl PyWorld {
         py: Python<'_>,
         base: &Bound<'_, PyAny>,
         radius: f64,
-        length: i32,
+        length: i64,
         pattern: &Bound<'_, PyAny>,
         axis: &str,
     ) -> PyResult<()> {
         const CALL: &str = "World.cylinder";
+        let base = ivec3(base, "base").map_err(|e| with_call(py, CALL, "base", e))?;
+        let axis = parse_axis(axis).map_err(|e| with_call(py, CALL, "axis", e))?;
+        extent(radius, "radius").map_err(|e| with_call(py, CALL, "radius", e))?;
+        let length = check_length(length).map_err(|e| with_call(py, CALL, "length", e))?;
         let shape = Cylinder {
-            base: ivec3(base, "base").map_err(|e| with_call(py, CALL, "base", e))?,
-            axis: parse_axis(axis).map_err(|e| with_call(py, CALL, "axis", e))?,
+            base,
+            axis,
             radius,
             length,
         };
-        extent(radius, "radius").map_err(|e| with_call(py, CALL, "radius", e))?;
-        check_length(length).map_err(|e| with_call(py, CALL, "length", e))?;
         let pattern = to_pattern(pattern, "World.cylinder(pattern)")?;
         too_big(&shape, CALL)?;
         py.detach(|| self.inner.fill(&shape, &pattern));

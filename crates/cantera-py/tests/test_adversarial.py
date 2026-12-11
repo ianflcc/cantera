@@ -573,3 +573,56 @@ def test_world_methods_never_panic_on_weird_arguments(tmp_path):
                 pass
             except Exception as e:  # PanicException derives from BaseException
                 raise AssertionError(f"{type(e).__name__}: {e}") from e
+
+
+# ---- error messages ------------------------------------------------------------
+
+
+def test_numbers_out_of_range_are_value_errors_that_name_the_argument():
+    w = c.World()
+    with pytest.raises(ValueError, match=r"World\.cylinder\(length\).*too large"):
+        w.cylinder((0, 0, 0), 3, 2**40, "stone")
+    with pytest.raises(ValueError, match=r"Cylinder\(length\).*too large"):
+        c.Cylinder((0, 0, 0), 3, -(2**62))
+    with pytest.raises(ValueError, match=r"mix: a weight must be a whole number"):
+        c.mix({"stone": -1})
+    with pytest.raises(ValueError, match=r"mix: a weight must be a whole number"):
+        c.mix({"stone": 2**40})
+    with pytest.raises(TypeError, match=r"mix: a weight must be a whole number"):
+        c.mix({"stone": 1.5})
+    with pytest.raises(TypeError, match=r"mix\(seed\)"):
+        c.mix(["stone"], seed="abc")
+    with pytest.raises(TypeError, match=r"mix\(seed\)"):
+        c.mix(["stone"], seed=2**70)
+
+
+def test_seeds_accept_any_64_bit_integer_and_stay_deterministic():
+    names = ["stone", "dirt", "glass"]
+    for seed in (0, 1, -1, hash("x"), 2**64 - 1, -(2**63)):
+        a = [c.mix(names, seed=seed).at((i, 0, 0)).name for i in range(20)]
+        b = [c.mix(names, seed=seed).at((i, 0, 0)).name for i in range(20)]
+        assert a == b
+    # -1 and 2**64 - 1 are the same 64-bit seed.
+    assert [c.mix(names, seed=-1).at((i, 0, 0)).name for i in range(30)] == [
+        c.mix(names, seed=2**64 - 1).at((i, 0, 0)).name for i in range(30)
+    ]
+    assert c.mix(names).at((3, 4, 5)) == c.mix(names, seed=0).at((3, 4, 5))
+
+
+def test_suggestions_are_not_driven_by_the_shared_namespace():
+    for bad in ("nope", "zzz", "xyz"):
+        with pytest.raises(c.BlockError) as e:
+            c.Block(bad)
+        assert "did you mean" not in str(e.value), str(e.value)
+    with pytest.raises(c.BlockError, match="did you mean minecraft:stone_bricks"):
+        c.Block("stone_brick")
+
+
+def test_save_errors_say_what_to_do(tmp_path):
+    w = c.World()
+    w.set((0, 0, 0), "stone")
+    with pytest.raises(c.CanteraError, match=r"unsupported format: \.png.*\.litematic or \*\.schem"):
+        w.save(tmp_path / "x.png")
+    with pytest.raises(c.EmptyWorldError, match=r"World\.save\(.*\).*no blocks.*region"):
+        w.save(tmp_path / "x.schem", region=((50, 50, 50), (60, 60, 60)))
+    assert list(tmp_path.iterdir()) == []

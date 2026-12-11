@@ -283,9 +283,10 @@ class World:
     >>> w.box((2, 1, 2), (17, 8, 17), "stone_bricks", hollow=True)
     >>> w.save("house.litematic")
 
-    A ``World`` is not thread-safe: calling it from two threads at the same
-    time raises ``RuntimeError("Already borrowed")``. Use one world per
-    thread, or ``copy`` it.
+    A ``World`` is not thread-safe: while one thread edits it, any other call
+    on it from another thread raises ``RuntimeError`` ("Already mutably
+    borrowed", or "Already borrowed" when the edit comes second). Use one
+    world per thread, or ``copy`` it.
     """
 
     version: str

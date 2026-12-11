@@ -3,7 +3,7 @@
 use crate::block::{to_block, PyBlock};
 use crate::errors::{describe, from_core};
 use cantera_world::{BlockId, Pattern};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
@@ -46,16 +46,35 @@ impl PyPattern {
 /// >>> mix({"stone_bricks": 6, "mossy_stone_bricks": 2}, seed=7)
 /// >>> mix(["stone", "cobblestone", "andesite"])
 #[pyfunction]
-#[pyo3(signature = (blocks, seed=0))]
-pub fn mix(blocks: &Bound<'_, PyAny>, seed: u64) -> PyResult<PyPattern> {
+#[pyo3(signature = (blocks, seed=None), text_signature = "(blocks, seed=0)")]
+pub fn mix(blocks: &Bound<'_, PyAny>, seed: Option<&Bound<'_, PyAny>>) -> PyResult<PyPattern> {
     const CALL: &str = "mix";
+    // Any 64-bit integer, negative ones too (`hash(...)` is often negative).
+    let seed = match seed {
+        None => 0,
+        Some(seed) => seed
+            .extract::<u64>()
+            .or_else(|_| seed.extract::<i64>().map(|s| s as u64))
+            .map_err(|_| {
+                PyTypeError::new_err(format!(
+                    "{CALL}(seed): the seed must be a whole number of at most 64 bits, got {}",
+                    describe(seed)
+                ))
+            })?,
+    };
     let mut entries: Vec<(BlockId, u32)> = Vec::new();
     let weight = |w: &Bound<'_, PyAny>| -> PyResult<u32> {
         w.extract::<u32>().map_err(|_| {
-            PyTypeError::new_err(format!(
+            let message = format!(
                 "{CALL}: a weight must be a whole number from 0 to 4294967295, got {}",
                 describe(w)
-            ))
+            );
+            // An integer out of range is a wrong value; anything else a wrong type.
+            if w.extract::<i128>().is_ok() {
+                PyValueError::new_err(message)
+            } else {
+                PyTypeError::new_err(message)
+            }
         })
     };
     if let Ok(dict) = blocks.cast::<PyDict>() {

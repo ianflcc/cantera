@@ -141,16 +141,17 @@ pub fn parse_axis(text: &str) -> PyResult<Axis> {
     }
 }
 
-pub fn check_length(length: i32) -> PyResult<()> {
+/// A cylinder length: not 0 and at most [`MAX_EXTENT`] either way.
+pub fn check_length(length: i64) -> PyResult<i32> {
     if length == 0 {
         return Err(PyValueError::new_err("length must not be 0"));
     }
-    if f64::from(length.unsigned_abs()) > MAX_EXTENT {
+    if length.unsigned_abs() as f64 > MAX_EXTENT {
         return Err(PyValueError::new_err(format!(
             "length {length} is too large (limit {MAX_EXTENT})"
         )));
     }
-    Ok(())
+    Ok(length as i32)
 }
 
 /// A round column along an axis.
@@ -165,10 +166,10 @@ pub struct PyCylinder(pub Cylinder);
 impl PyCylinder {
     #[new]
     #[pyo3(signature = (base, radius, length, axis="y"))]
-    fn new(base: &Bound<'_, PyAny>, radius: f64, length: i32, axis: &str) -> PyResult<Self> {
+    fn new(base: &Bound<'_, PyAny>, radius: f64, length: i64, axis: &str) -> PyResult<Self> {
         let py = base.py();
         extent(radius, "radius").map_err(|e| with_call(py, "Cylinder", "radius", e))?;
-        check_length(length).map_err(|e| with_call(py, "Cylinder", "length", e))?;
+        let length = check_length(length).map_err(|e| with_call(py, "Cylinder", "length", e))?;
         Ok(PyCylinder(Cylinder {
             base: ivec3(base, "base").map_err(|e| with_call(py, "Cylinder", "base", e))?,
             axis: parse_axis(axis).map_err(|e| with_call(py, "Cylinder", "axis", e))?,
