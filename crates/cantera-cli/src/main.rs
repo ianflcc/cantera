@@ -38,6 +38,27 @@ enum Command {
         #[command(subcommand)]
         command: ColorsCommand,
     },
+    /// Manage the block-state registry used to validate block names
+    Blocks {
+        #[command(subcommand)]
+        command: BlocksCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum BlocksCommand {
+    /// Generate the block-state registry from Minecraft client jars
+    Build {
+        /// Client jar (.minecraft/versions/<v>/<v>.jar); repeat for several versions
+        #[arg(long = "jar", required = true)]
+        jars: Vec<PathBuf>,
+        /// Where to write the JSON registry
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Overwrite the output file if it exists
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -240,6 +261,28 @@ fn colors_build(
     Ok(())
 }
 
+fn blocks_build(jars: &[PathBuf], output: &Path, force: bool) -> Result<()> {
+    if output.exists() && !force {
+        bail!(
+            "{} already exists (use --force to overwrite it)",
+            output.display()
+        );
+    }
+    let report = CliReport::new();
+    let result = cantera_core::registry::build_registry(jars, &report);
+    report.finish();
+    let registry = result?;
+    std::fs::write(output, registry.to_json()?)
+        .with_context(|| format!("could not write {}", output.display()))?;
+    println!(
+        "✔ {} — {} blocks from {}",
+        output.display(),
+        registry.blocks.len(),
+        registry.generated_from.join(", ")
+    );
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Convert(args) => convert(args),
@@ -264,6 +307,14 @@ fn run(cli: Cli) -> Result<()> {
                     force,
                 },
         } => colors_build(&jars, &resource_packs, &output, force),
+        Command::Blocks {
+            command:
+                BlocksCommand::Build {
+                    jars,
+                    output,
+                    force,
+                },
+        } => blocks_build(&jars, &output, force),
     }
 }
 

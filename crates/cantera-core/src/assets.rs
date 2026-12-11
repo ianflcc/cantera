@@ -329,6 +329,13 @@ pub(crate) mod test_jar {
             self.0.write_all(bytes).unwrap();
         }
 
+        pub(crate) fn blockstate(&mut self, name: &str, json: &str) {
+            self.file(
+                &format!("assets/minecraft/blockstates/{name}.json"),
+                json.as_bytes(),
+            );
+        }
+
         pub(crate) fn version(&mut self, id: &str, world: i64) {
             let json = format!(r#"{{"id":"{id}","world_version":{world}}}"#);
             self.file("version.json", json.as_bytes());
