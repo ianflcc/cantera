@@ -48,14 +48,14 @@ impl Scan {
 }
 
 fn scan(w: &World, region: &IBox) -> Result<Scan> {
-    let keys: Vec<IVec3> = region.sections().collect();
-    let tally = keys
+    // Walks the sections that exist, not the ones the region spans: a
+    // region far bigger than the build costs nothing, and what is not in
+    // any section is air.
+    let tally = w
+        .sections
         .par_iter()
-        .filter_map(|&key| Some((key, w.sections.get(&key)?)))
-        .fold(FxHashMap::default, |mut acc, (key, s)| {
-            let Some(r) = IBox::of_section(key).intersect(region) else {
-                return acc;
-            };
+        .filter_map(|(&key, s)| Some((s, IBox::of_section(key).intersect(region)?)))
+        .fold(FxHashMap::default, |mut acc, (s, r)| {
             match &**s {
                 Section::Uniform(b) => *acc.entry(*b).or_insert(0u64) += r.volume(),
                 Section::Paletted { palette, .. } => {
@@ -119,7 +119,7 @@ fn fill_row(w: &World, region: &IBox, scan: &Scan, y: i32, z: i32, out: &mut [u1
     let mut x = region.min.x;
     while x <= region.max.x {
         let p = IVec3::new(x, y, z);
-        let end = (section_key(p).x * SIDE + SIDE - 1).min(region.max.x);
+        let end = (section_key(p).x * SIDE + (SIDE - 1)).min(region.max.x);
         let row = &mut out[(x - region.min.x) as usize..=(end - region.min.x) as usize];
         match w.sections.get(&section_key(p)).map(|s| &**s) {
             None => row.fill(0),
@@ -136,7 +136,11 @@ fn fill_row(w: &World, region: &IBox, scan: &Scan, y: i32, z: i32, out: &mut [u1
                 }
             }
         }
-        x = end + 1;
+        // `end` can be `i32::MAX`.
+        let Some(next) = end.checked_add(1) else {
+            break;
+        };
+        x = next;
     }
 }
 
@@ -176,13 +180,20 @@ fn varint_len(v: usize) -> u64 {
 
 fn check_schem(region: &IBox) -> Result<()> {
     let s = region.size();
-    match [s.x, s.y, s.z].into_iter().find(|&a| a > MAX_SCHEM_AXIS) {
-        Some(axis) => Err(CanteraError::TooLarge {
+    if let Some(axis) = [s.x, s.y, s.z].into_iter().find(|&a| a > MAX_SCHEM_AXIS) {
+        return Err(CanteraError::TooLarge {
             cells: axis as u64,
             limit: MAX_SCHEM_AXIS as u64,
-        }),
-        None => Ok(()),
+        });
     }
+    // `BlockData` is one byte array, and its length is an `i32`.
+    if region.volume() > i32::MAX as u64 {
+        return Err(CanteraError::TooLarge {
+            cells: region.volume(),
+            limit: i32::MAX as u64,
+        });
+    }
+    Ok(())
 }
 
 fn check_litematic(region: &IBox) -> Result<()> {
@@ -782,6 +793,23 @@ mod tests {
             write_litematic(&one, &huge, mc, "x", &mut out),
             Err(CanteraError::TooLarge { .. })
         ));
+        // Each axis of a `.schem` fits, the volume of the data does not; the
+        // check must come before a scan of billions of sections.
+        let cube = IBox::new(IVec3::ZERO, IVec3::splat(65_534));
+        assert!(matches!(
+            write_schem(&one, &cube, 4671, &mut out),
+            Err(CanteraError::TooLarge { .. })
+        ));
+        // Boxes whose axes do not fit an `i32`, either side of zero.
+        let all = IBox::new(IVec3::splat(i32::MIN), IVec3::splat(i32::MAX));
+        assert!(matches!(
+            write_litematic(&one, &all, mc, "x", &mut out),
+            Err(CanteraError::TooLarge { .. })
+        ));
+        assert!(matches!(
+            write_schem(&one, &all, 4671, &mut out),
+            Err(CanteraError::TooLarge { .. })
+        ));
         assert_eq!(out.0, 0);
 
         let dir = tempfile::tempdir().unwrap();
@@ -791,6 +819,34 @@ mod tests {
             Err(CanteraError::EmptyWorld)
         ));
         assert!(!path.exists());
+    }
+
+    /// A region far bigger than the build costs only the build's sections,
+    /// and the section next to `i32::MAX` does not overflow the row walk.
+    #[test]
+    fn sparse_world_in_a_wide_region_and_at_the_edge_of_i32() {
+        let mut w = World::new();
+        w.set(IVec3::new(-1_000, 0, 0), block("stone"));
+        w.set(IVec3::new(1_000, 3, 0), block("dirt"));
+        let region = IBox::new(IVec3::new(-2_000, 0, 0), IVec3::new(2_000, 3, 1));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        write_schem(&w, &region, 4671, &mut a).unwrap();
+        write_litematic(&w, &region, find("1.21.11").unwrap(), "x", &mut b).unwrap();
+        let (_, cells) = schem_cells(&decode(&a));
+        assert_eq!(cells.iter().filter(|c| *c != "minecraft:air").count(), 2);
+        assert_eq!(cells[1_000], "minecraft:stone");
+
+        let mut edge = World::new();
+        let top = IVec3::new(i32::MAX, 0, 0);
+        edge.set(top, block("stone"));
+        edge.set(top - IVec3::new(2, 0, 0), block("dirt"));
+        let region = IBox::new(top - IVec3::new(5, 0, 0), top);
+        let mut out = Vec::new();
+        write_schem(&edge, &region, 4671, &mut out).unwrap();
+        let (size, cells) = schem_cells(&decode(&out));
+        assert_eq!(size, UVec3::new(6, 1, 1));
+        assert_eq!(cells[3], "minecraft:dirt");
+        assert_eq!(cells[5], "minecraft:stone");
     }
 
     /// Asks every long stage to stop.

@@ -19,13 +19,19 @@ impl IBox {
         }
     }
 
+    /// Blocks along each axis; an axis wider than `u32::MAX` (only possible
+    /// across almost the whole `i32` range) reads as `u32::MAX`.
     pub fn size(&self) -> UVec3 {
-        (self.max - self.min + IVec3::ONE).as_uvec3()
+        let s = self.max.as_i64vec3() - self.min.as_i64vec3() + glam::I64Vec3::ONE;
+        s.clamp(glam::I64Vec3::ZERO, glam::I64Vec3::splat(u32::MAX as i64))
+            .as_uvec3()
     }
 
+    /// Number of blocks; saturates at `u64::MAX` instead of wrapping.
     pub fn volume(&self) -> u64 {
         let s = self.size().as_u64vec3();
-        s.x * s.y * s.z
+        let v = s.x as u128 * s.y as u128 * s.z as u128;
+        u64::try_from(v).unwrap_or(u64::MAX)
     }
 
     pub fn contains(&self, p: IVec3) -> bool {
@@ -95,6 +101,19 @@ mod tests {
         let xs: Vec<i32> = b.sections().map(|k| k.x).collect();
         assert_eq!(xs, [-2, -1, 0, 1]);
         assert!(b.sections().all(|k| k.y == 0 && k.z == 0));
+    }
+
+    #[test]
+    fn size_and_volume_do_not_wrap_on_huge_boxes() {
+        let all = IBox::new(IVec3::splat(i32::MIN), IVec3::splat(i32::MAX));
+        assert_eq!(all.size(), UVec3::splat(u32::MAX));
+        assert_eq!(all.volume(), u64::MAX);
+        let wide = IBox::new(
+            IVec3::new(i32::MIN + 5, 0, 0),
+            IVec3::new(i32::MAX - 5, 0, 0),
+        );
+        assert_eq!(wide.size(), UVec3::new(u32::MAX - 9, 1, 1));
+        assert_eq!(wide.volume(), u32::MAX as u64 - 9);
     }
 
     #[test]

@@ -403,6 +403,85 @@ mod tests {
     }
 
     #[test]
+    fn mix_weights_that_add_up_past_u32_still_pick_every_entry() {
+        let (s, d, g) = (block("stone"), block("dirt"), block("glass"));
+        let pat = mix(&[(s, u32::MAX), (d, u32::MAX), (g, u32::MAX)], 1).unwrap();
+        let picked: std::collections::HashSet<BlockId> =
+            (0..300).map(|x| pat.at(IVec3::new(x, 0, 0))).collect();
+        assert_eq!(picked.len(), 3);
+    }
+
+    /// Random shapes (negative coordinates included) against the per-block
+    /// `get` of a world filled one block at a time.
+    #[test]
+    fn random_shapes_match_per_block_fill() {
+        struct XorShift(u64);
+        impl XorShift {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn range(&mut self, lo: i32, hi: i32) -> i32 {
+                lo + (self.next() % (hi - lo + 1) as u64) as i32
+            }
+            fn real(&mut self, lo: f64, hi: f64) -> f64 {
+                lo + (self.next() >> 11) as f64 / (1u64 << 53) as f64 * (hi - lo)
+            }
+        }
+        let mut rng = XorShift(0x2545_F491_4F6C_DD1D);
+        let pat = mix(&[(block("stone"), 2), (block("dirt"), 1)], 11).unwrap();
+        for round in 0..40 {
+            let pos =
+                |r: &mut XorShift| IVec3::new(r.range(-40, 40), r.range(-40, 40), r.range(-40, 40));
+            let shape: Box<dyn Shape> = match round % 4 {
+                0 => Box::new(Ellipsoid {
+                    center: DVec3::new(
+                        rng.real(-30.0, 30.0),
+                        rng.real(-30.0, 30.0),
+                        rng.real(-30.0, 30.0),
+                    ),
+                    radii: DVec3::new(
+                        rng.real(0.3, 20.0),
+                        rng.real(0.3, 20.0),
+                        rng.real(0.3, 20.0),
+                    ),
+                }),
+                1 => Box::new(Cylinder {
+                    base: pos(&mut rng),
+                    axis: [Axis::X, Axis::Y, Axis::Z][rng.range(0, 2) as usize],
+                    radius: rng.real(0.3, 15.0),
+                    length: rng.range(-45, 45).max(-45) + (rng.range(0, 1) * 2 - 1),
+                }),
+                2 => Box::new(Cuboid(IBox::new(pos(&mut rng), pos(&mut rng)))),
+                _ => Box::new(Prism {
+                    points: (0..rng.range(3, 8))
+                        .map(|_| IVec2::new(rng.range(-30, 30), rng.range(-30, 30)))
+                        .collect(),
+                    y: rng.range(-10, 0)..=rng.range(0, 10),
+                }),
+            };
+            let expected = brute(&*shape, &pat);
+            // fill, then clear/replace on top of it.
+            let mut w = World::new();
+            w.fill(&*shape, &pat);
+            assert_same(&w, &expected, shape.bounds());
+            w.replace(&*shape, block("stone"), &Pattern::Block(block("glass")));
+            let b = shape.bounds();
+            for p in [b.min, b.max, (b.min + b.max) / 2] {
+                let want = match expected.get(p) {
+                    id if id == block("stone") => block("glass"),
+                    id => id,
+                };
+                assert_eq!(w.get(p), want, "{p}");
+            }
+            w.clear(&*shape);
+            assert_eq!(w.bounds(), None, "round {round}");
+        }
+    }
+
+    #[test]
     fn clear_returns_to_empty() {
         let mut w = World::new();
         let sphere = Ellipsoid::sphere(IVec3::new(-8, -8, 8), 12.0);

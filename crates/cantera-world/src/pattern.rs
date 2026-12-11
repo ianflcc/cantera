@@ -44,7 +44,8 @@ impl Pattern {
                     | ((p.z as u32 as u64 & 0x1F_FFFF) << 42);
                 let hash = splitmix64(packed ^ splitmix64(*seed));
                 let total: u64 = entries.iter().map(|e| e.1 as u64).sum();
-                let mut pick = ((hash >> 32) * total) >> 32;
+                // 128 bits: weights near `u32::MAX` add up past 2^32.
+                let mut pick = (((hash >> 32) as u128 * total as u128) >> 32) as u64;
                 for &(b, w) in entries {
                     if pick < w as u64 {
                         return b;
