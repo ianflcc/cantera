@@ -2,7 +2,7 @@
 
 use crate::block::{to_block, PyBlock};
 use crate::errors::{describe, from_core, with_call, CanteraWarning};
-use crate::geom::{extent, ivec3, to_box, volume, PyBox};
+use crate::geom::{extent, ivec3, to_box, PyBox};
 use crate::pattern::to_pattern;
 use crate::shapes::{check_length, parse_axis, to_shape, AnyShape};
 use cantera_core::version::McVersion;
@@ -226,7 +226,7 @@ impl PyWorld {
     ) -> PyResult<()> {
         const CALL: &str = "World.ellipsoid";
         let c =
-            crate::geom::dvec3(center, "center").map_err(|e| with_call(py, CALL, "center", e))?;
+            crate::geom::center3(center, "center").map_err(|e| with_call(py, CALL, "center", e))?;
         let r: DVec3 =
             crate::geom::dvec3(radii, "radii").map_err(|e| with_call(py, CALL, "radii", e))?;
         for v in r.to_array() {
@@ -450,14 +450,6 @@ impl PyWorld {
             Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
             None => None,
         };
-        if let Some(r) = &region {
-            if volume(r) > u128::from(u64::MAX / 2) {
-                return Err(PyValueError::new_err(format!(
-                    "{CALL}(region): the region is too large to save ({} blocks)",
-                    volume(r)
-                )));
-            }
-        }
         let report = CollectReport::default();
         let summary = py
             .detach(|| self.inner.save(&path, mc, region, &report))

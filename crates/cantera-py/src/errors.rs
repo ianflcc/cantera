@@ -52,6 +52,10 @@ pub fn from_core(call: &str, e: CoreError) -> PyErr {
         CoreError::InvalidPattern(_) => PatternError::new_err(msg),
         CoreError::UnknownVersion { .. } => VersionError::new_err(msg),
         CoreError::EmptyWorld => EmptyWorldError::new_err(msg),
+        // The core message talks about CLI flags; say what a script can do.
+        CoreError::TooLarge { cells, limit } => CanteraError::new_err(format!(
+            "{call}: {cells} blocks (or blocks along one axis) is over the limit of {limit}; a .schem axis holds at most 65535 blocks and a file at most 2147483647 in total. Save a smaller part with region=, or split the build into several files"
+        )),
         CoreError::Io(io) => PyOSError::new_err(format!("{call}: {io}")),
         _ => CanteraError::new_err(msg),
     }

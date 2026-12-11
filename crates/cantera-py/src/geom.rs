@@ -1,7 +1,7 @@
 //! `Vec3` and `Box`, and the readers that turn what an agent passes (a
 //! tuple, a list, a `Vec3`, a pair of corners, three ranges...) into them.
 
-use crate::errors::describe;
+use crate::errors::{describe, with_call};
 use cantera_world::{IBox, IVec3};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -42,8 +42,9 @@ pub struct PyVec3(pub IVec3);
 #[pymethods]
 impl PyVec3 {
     #[new]
-    fn new(x: i64, y: i64, z: i64) -> PyResult<Self> {
-        Ok(PyVec3(IVec3::new(coord(x)?, coord(y)?, coord(z)?)))
+    fn new(py: Python<'_>, x: i64, y: i64, z: i64) -> PyResult<Self> {
+        let at = |v: i64| coord(v).map_err(|e| with_call(py, "Vec3", "", e));
+        Ok(PyVec3(IVec3::new(at(x)?, at(y)?, at(z)?)))
     }
 
     /// East-west coordinate.
@@ -229,6 +230,18 @@ pub fn dvec3(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<glam::DVec3> {
     Ok(glam::DVec3::from_array(v))
 }
 
+/// A center: like [`dvec3`], but inside the coordinate range blocks can have.
+pub fn center3(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<glam::DVec3> {
+    let v = dvec3(obj, what)?;
+    if v.abs().max_element() > COORD_LIMIT as f64 {
+        return Err(PyValueError::new_err(format!(
+            "{what} ({}, {}, {}) is out of range (limit ±{COORD_LIMIT})",
+            v.x, v.y, v.z
+        )));
+    }
+    Ok(v)
+}
+
 /// An axis-aligned box of blocks, both corners included.
 ///
 /// `Box(a, b)` takes two opposite corners in any order. Wherever a box is
@@ -249,13 +262,21 @@ impl Hash for PyBox {
 impl PyBox {
     #[new]
     fn new(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(PyBox(IBox::new(ivec3(a, "a")?, ivec3(b, "b")?)))
+        let py = a.py();
+        Ok(PyBox(IBox::new(
+            ivec3(a, "a").map_err(|e| with_call(py, "Box", "a", e))?,
+            ivec3(b, "b").map_err(|e| with_call(py, "Box", "b", e))?,
+        )))
     }
 
     /// The box of `size` blocks whose lowest corner is `origin`.
     #[staticmethod]
     fn from_size(origin: &Bound<'_, PyAny>, size: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let (o, s) = (ivec3(origin, "origin")?, ivec3(size, "size")?);
+        let py = origin.py();
+        let (o, s) = (
+            ivec3(origin, "origin").map_err(|e| with_call(py, "Box.from_size", "origin", e))?,
+            ivec3(size, "size").map_err(|e| with_call(py, "Box.from_size", "size", e))?,
+        );
         if s.min_element() < 1 {
             return Err(PyValueError::new_err(format!(
                 "Box.from_size: every side of size must be at least 1, got ({}, {}, {})",

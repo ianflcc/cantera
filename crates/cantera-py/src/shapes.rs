@@ -1,8 +1,8 @@
 //! Shapes you can fill, replace and clear: `Box`, `Sphere`, `Ellipsoid`,
 //! `Cylinder` and `Polygon`.
 
-use crate::errors::describe;
-use crate::geom::{coord, dvec3, extent, ivec3, to_box, PyBox, MAX_EXTENT};
+use crate::errors::{describe, with_call};
+use crate::geom::{center3, coord, extent, ivec3, to_box, PyBox, MAX_EXTENT};
 use cantera_world::{
     Axis, Coverage, Cuboid, Cylinder, DVec3, Ellipsoid, IBox, IVec2, IVec3, Prism, Shape,
 };
@@ -57,8 +57,9 @@ pub struct PySphere(pub Ellipsoid);
 impl PySphere {
     #[new]
     fn new(center: &Bound<'_, PyAny>, radius: f64) -> PyResult<Self> {
-        let c = dvec3(center, "center")?;
-        extent(radius, "radius")?;
+        let py = center.py();
+        let c = center3(center, "center").map_err(|e| with_call(py, "Sphere", "center", e))?;
+        extent(radius, "radius").map_err(|e| with_call(py, "Sphere", "radius", e))?;
         Ok(PySphere(Ellipsoid {
             center: c + 0.5,
             radii: DVec3::splat(radius),
@@ -89,10 +90,13 @@ pub struct PyEllipsoid(pub Ellipsoid);
 impl PyEllipsoid {
     #[new]
     fn new(center: &Bound<'_, PyAny>, radii: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let c = dvec3(center, "center")?;
-        let r = dvec3(radii, "radii")?;
+        let py = center.py();
+        let c = center3(center, "center").map_err(|e| with_call(py, "Ellipsoid", "center", e))?;
+        let r = crate::geom::dvec3(radii, "radii")
+            .map_err(|e| with_call(py, "Ellipsoid", "radii", e))?;
         for (v, axis) in [(r.x, "x"), (r.y, "y"), (r.z, "z")] {
-            extent(v, &format!("the {axis} radius"))?;
+            extent(v, &format!("the {axis} radius"))
+                .map_err(|e| with_call(py, "Ellipsoid", "radii", e))?;
         }
         Ok(PyEllipsoid(Ellipsoid {
             center: c + 0.5,
@@ -103,7 +107,8 @@ impl PyEllipsoid {
     /// The largest ellipsoid that fits inside `region`.
     #[staticmethod]
     fn fit(region: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let b = to_box(region, "region")?;
+        let b = to_box(region, "region")
+            .map_err(|e| with_call(region.py(), "Ellipsoid.fit", "region", e))?;
         Ok(PyEllipsoid(Ellipsoid {
             center: (b.min.as_dvec3() + b.max.as_dvec3() + 1.0) / 2.0,
             radii: b.size().as_dvec3() / 2.0,
@@ -161,11 +166,12 @@ impl PyCylinder {
     #[new]
     #[pyo3(signature = (base, radius, length, axis="y"))]
     fn new(base: &Bound<'_, PyAny>, radius: f64, length: i32, axis: &str) -> PyResult<Self> {
-        extent(radius, "radius")?;
-        check_length(length)?;
+        let py = base.py();
+        extent(radius, "radius").map_err(|e| with_call(py, "Cylinder", "radius", e))?;
+        check_length(length).map_err(|e| with_call(py, "Cylinder", "length", e))?;
         Ok(PyCylinder(Cylinder {
-            base: ivec3(base, "base")?,
-            axis: parse_axis(axis)?,
+            base: ivec3(base, "base").map_err(|e| with_call(py, "Cylinder", "base", e))?,
+            axis: parse_axis(axis).map_err(|e| with_call(py, "Cylinder", "axis", e))?,
             radius,
             length,
         }))
@@ -200,7 +206,9 @@ impl PyPolygon {
     #[new]
     #[pyo3(signature = (points, y0, y1=None))]
     fn new(points: &Bound<'_, PyAny>, y0: i64, y1: Option<i64>) -> PyResult<Self> {
-        prism(points, y0, y1.unwrap_or(y0)).map(PyPolygon)
+        prism(points, y0, y1.unwrap_or(y0))
+            .map(PyPolygon)
+            .map_err(|e| with_call(points.py(), "Polygon", "points", e))
     }
 
     /// The box that contains the shape.
