@@ -42,6 +42,11 @@ en WorldEdit y Litematica, con colores reconocibles respecto al modelo original.
 | D21 | Entradas degeneradas en `normalize` | Vértices no finitos no entran en el bounding box; error `Parse{options}` para `Size/Height` 0, `Scale` ≤ 0/NaN/inf, modelo de tamaño cero y `--height` en modelo plano | Dejar que NaN contamine las dimensiones | Una malla sucia no debe romper ni colgar la conversión (foco de revisión 3); `--height` en un plano no tiene sentido |
 | D22 | Paletas: nombres e ids | Preset desconocido → `Parse{palette}` con la lista; presets y `.txt` comparten la misma búsqueda (id desconocido → aviso, duplicados colapsan) | Ignorar en silencio | Un error tipográfico debe verse; un solo camino de código |
 | D23 | `VERSIONS` y `litematic_version` | Valores del plan, **provisionales** hasta la Tarea 17 | Dejarlos sin marcar | Hay que verificarlos contra `world_version` de `.jar` reales y el código de Litematica; no se pueden comprobar sin esos archivos |
+| D24 | Verificación de D23 (Tarea 17) | `litematic_version` confirmada sin cambios (Version 6 hasta 1.20.4, 7 desde 1.20.5/1.20.6, SubVersion 1); `world_version` de 1.20 (3463), 1.21.11 (4671) y 26.2 (4903) leídos de los `.jar` y fijados con un test; añadidas 1.21.11 y 26.2 a `VERSIONS` | Dejar `VERSIONS` en 1.21.8 | Es lo que hay instalado en el launcher; Litematica rechaza archivos con `Version` mayor que la suya, así que escribir 7 para ≤1.20.4 sería un fallo real |
+| D25 | Campo `added` con pocos `.jar` | Se genera con 1.20, 1.21.11 y 26.2: los bloques de 1.21–1.21.10 quedan con `added` = "1.21.11" (conservador: nunca se emite un bloque que no exista en la versión destino, pero `--mc-version 1.21.4` omite bloques como `tuff_bricks` que sí existen) | Descargar más `.jar` sin permiso | Mejora trivial al regenerar la tabla con más `.jar` (`cantera colors build --jar … --jar …`) |
+| D26 | Dependencia `zip` | Solo `deflate` (`default-features = false`) | Features por defecto | Los `.jar` y resource packs usan deflate; evita compilar C (bzip2/zstd) |
+| D27 | Salida de `convert` | Se escribe el archivo al final, desde memoria | Escribir en streaming | Un error a mitad de camino nunca deja un archivo truncado ni borra uno previo |
+| D28 | Denylist ampliada | `test_instance_block` (bloque técnico de pruebas del juego, 1.21.11) | Dejarlo | No es un bloque de construcción |
 
 ## 1. Estructura y CLI
 
@@ -302,6 +307,30 @@ No sobrescribe la salida si existe, salvo `--force`.
 ### CI
 GitHub Actions: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` en
 Windows, macOS y Linux.
+
+## Aceptación v1
+
+Estado a 2026-12-10: **verificación automática hecha; aceptación manual pendiente del usuario** (necesita Minecraft con WorldEdit y Litematica, que no se pueden ejecutar sin supervisión).
+
+### Verificación automática (hecha)
+
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace` en verde (core 107 + 11 de integración, CLI 2 + 15).
+- Tabla `data/blocks.json`: 292 bloques generados con `cantera colors build` desde los `.jar` de 1.20, 1.21.11 y 26.2; tiene `white_wool`, 16 lana/concreto/terracota coloreados, y no tiene vidrio, arena, TNT, hojas ni escaleras. Un test (`bundled_table_is_sane`) lo vigila.
+- `world_version`: 1.20 = 3463 (coincide con el plan), 1.21.11 = 4671, 26.2 = 4903. Las demás entradas de `VERSIONS` (1.20.1 – 1.21.8) siguen siendo las del plan y **no están comprobadas contra un `.jar`**.
+- Código fuente de Litematica (`sakura-ryoko/litematica`, ramas `LTS/1.20.1`, `LTS/1.20.4`, `LTS/1.20.6`, `LTS/1.21`, `LTS/1.21.4`, `LTS/1.21.11`, `LTS/26.2`, `26.4`): `SCHEMATIC_VERSION` = 6 hasta 1.20.4 y 7 desde 1.20.6; `SCHEMATIC_VERSION_SUB` = 1 en todas; el cargador acepta `Version <= SCHEMATIC_VERSION`. Coincide con `litematic_version`.
+- Lector NBT **independiente** (Python, no `fastnbt`) sobre la casita de prueba (`local/demo/house.*`, no versionada): estructura de tags, paleta, varints (cuenta == volumen), desempaquetado de `BlockStates` con bits cruzando `long`, `TotalBlocks`/`TotalVolume` — todo coincide, tanto en `.schem` (DataVersion 3465 y 4903) como en `.litematic` (4671, Version 7.1).
+
+### Aceptación manual (pendiente)
+
+| # | Caso | Resultado |
+|---|---|---|
+| 1 | `.schem` con WorldEdit (`//schem load` + `//paste`) en 1.20.1 | pendiente |
+| 2 | `.schem` con WorldEdit en la última versión de la tabla (26.2) | pendiente |
+| 3 | `.litematic` con Litematica en 1.20.1 | pendiente |
+| 4 | `.litematic` con Litematica en la última versión de la tabla (26.2) | pendiente |
+| 5 | 2–3 modelos reales (Sketchfab), colores reconocibles | pendiente |
+
+Archivos listos para probar: `local/demo/house.schem` (1.20.1, macizo), `local/demo/house.litematic` (1.21.11) y `local/demo/house_wool.schem` (solo lana, 26.2); se regeneran con `cantera convert local/demo/house.obj …`.
 
 ## Fuera de alcance de la v1
 
