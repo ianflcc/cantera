@@ -50,6 +50,8 @@ pub struct Converted {
     pub base: Arc<BlockGrid>,
     pub mc: &'static McVersion,
     pub table: Arc<BlockTable>,
+    /// Blocks the conversion was allowed to use (palette, forced, interior).
+    pub palette_ids: Vec<String>,
     /// Load + sample + grid warnings, without duplicates, in order.
     pub warnings: Vec<Warning>,
 }
@@ -146,7 +148,21 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                     .cloned()
                     .chain(collected),
             );
+            let mut palette_ids: Vec<String> = resolved
+                .palette
+                .blocks
+                .iter()
+                .map(|b| b.id.clone())
+                .collect();
+            palette_ids.extend(resolved.force.iter().chain(&resolved.interior).map(|id| {
+                if id.contains(':') {
+                    id.clone()
+                } else {
+                    format!("minecraft:{id}")
+                }
+            }));
             Ok(Output::Converted(Box::new(Converted {
+                palette_ids,
                 path,
                 model,
                 grid,
@@ -366,6 +382,8 @@ mod tests {
                 assert_eq!(c.base.size, glam::UVec3::splat(16));
                 assert_eq!(c.mc.name, cantera_core::version::latest().name);
                 assert!(c.table.get("minecraft:red_wool").is_some());
+                assert_eq!(c.palette_ids.len(), 16);
+                assert!(c.palette_ids.contains(&"minecraft:red_wool".to_string()));
             }
             _ => panic!("expected a conversion"),
         }

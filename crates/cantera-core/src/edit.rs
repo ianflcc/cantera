@@ -318,6 +318,16 @@ impl EditStack {
         }
     }
 
+    /// The edit `undo` would revert.
+    pub fn next_undo(&self) -> Option<&Edit> {
+        self.done.back()
+    }
+
+    /// The edit `redo` would re-apply.
+    pub fn next_redo(&self) -> Option<&Edit> {
+        self.undone.last()
+    }
+
     /// Edits that can be undone.
     pub fn len(&self) -> usize {
         self.done.len()
@@ -537,6 +547,20 @@ mod tests {
             g.counts(),
             vec![(STONE.to_string(), 24), (DIRT.to_string(), 3)]
         );
+    }
+
+    #[test]
+    fn next_undo_and_redo_peek_the_edits() {
+        let mut g = EditedGrid::new(stone3());
+        let mut stack = EditStack::new(EditStack::DEFAULT_LIMIT);
+        assert!(stack.next_undo().is_none());
+        let e = g.plan_set(EditKind::Remove, &[(UVec3::ZERO, 0)]);
+        stack.push(&mut g, e.clone());
+        assert_eq!(stack.next_undo(), Some(&e));
+        assert!(stack.next_redo().is_none());
+        stack.undo(&mut g);
+        assert_eq!(stack.next_redo(), Some(&e));
+        assert!(stack.next_undo().is_none());
     }
 
     #[test]

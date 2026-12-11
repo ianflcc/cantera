@@ -2,6 +2,7 @@
 //! Modules other than `app` and `view::render` hold no egui/wgpu code.
 
 pub mod jobs;
+pub mod state;
 #[cfg(test)]
 mod test_support;
 pub mod view;

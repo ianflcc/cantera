@@ -1,0 +1,495 @@
+//! What the user is working on: the requested settings, the shown grid with
+//! its edits and history, and the messages to show. No egui here.
+
+use crate::jobs::Converted;
+use cantera_core::export::write_file;
+use cantera_core::version::McVersion;
+use cantera_core::{
+    format_count, BlockGrid, BlockTable, CanteraError, Edit, EditStack, EditedGrid, GridParams,
+    ModelParams, Warning,
+};
+use glam::UVec3;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// What [`Project::apply`] did with a conversion result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// New geometry: edits and history were reset; re-frame and re-mesh.
+    Fresh,
+    /// Same geometry, new blocks: edits kept; re-mesh.
+    Rebased,
+    /// An older generation than the one shown.
+    Ignored,
+}
+
+/// The geometry a grid was built from; edits only survive while it holds.
+#[derive(Debug, Clone, PartialEq)]
+struct Geometry {
+    path: PathBuf,
+    model: ModelParams,
+    size: UVec3,
+}
+
+pub struct Project {
+    /// Requested settings (what the panels show).
+    pub path: Option<PathBuf>,
+    pub model: ModelParams,
+    pub grid: GridParams,
+    /// The shown result.
+    pub edited: Option<EditedGrid>,
+    pub history: EditStack,
+    pub mc: Option<&'static McVersion>,
+    pub table: Option<Arc<BlockTable>>,
+    pub warnings: Vec<Warning>,
+    pub notices: Vec<String>,
+    pub error: Option<String>,
+    pub applied_gen: u64,
+    /// Edits made since the last export.
+    pub unsaved: bool,
+    geometry: Option<Geometry>,
+}
+
+impl Project {
+    pub fn new(model: ModelParams, grid: GridParams) -> Self {
+        Project {
+            path: None,
+            model,
+            grid,
+            edited: None,
+            history: EditStack::new(EditStack::DEFAULT_LIMIT),
+            mc: None,
+            table: None,
+            warnings: Vec::new(),
+            notices: Vec::new(),
+            error: None,
+            applied_gen: 0,
+            unsaved: false,
+            geometry: None,
+        }
+    }
+
+    fn edit_count(&self) -> usize {
+        let cells = self.edited.as_ref().map_or(0, EditedGrid::overlay_len);
+        if cells == 0 {
+            0
+        } else {
+            self.history.len().max(1)
+        }
+    }
+
+    /// `Some(n)` when converting `path` with `model` would change the
+    /// geometry under `n > 0` edits (they would be lost).
+    pub fn discards_edits(&self, path: &Path, model: &ModelParams) -> Option<usize> {
+        let n = self.edit_count();
+        let geometry = self.geometry.as_ref()?;
+        let same = geometry.path == path && geometry.model == *model;
+        (n > 0 && !same).then_some(n)
+    }
+
+    pub fn apply(&mut self, gen: u64, c: Converted) -> Applied {
+        if gen < self.applied_gen {
+            return Applied::Ignored;
+        }
+        self.applied_gen = gen;
+        self.error = None;
+        self.notices.clear();
+        self.warnings = c.warnings;
+        self.mc = Some(c.mc);
+        self.table = Some(c.table);
+        let geometry = Geometry {
+            path: c.path,
+            model: c.model,
+            size: c.base.size,
+        };
+        if self.geometry.as_ref() == Some(&geometry) {
+            if let Some(edited) = self.edited.as_mut() {
+                if edited.rebase(c.base.clone()) {
+                    for id in edited.overlay_blocks() {
+                        if id != "minecraft:air" && !c.palette_ids.iter().any(|p| p == id) {
+                            self.notices.push(format!(
+                                "edited block {id} is not in the current palette; kept as is"
+                            ));
+                        }
+                    }
+                    return Applied::Rebased;
+                }
+            }
+        }
+        self.edited = Some(EditedGrid::new(c.base));
+        self.history.clear();
+        self.unsaved = false;
+        self.geometry = Some(geometry);
+        Applied::Fresh
+    }
+
+    /// Shows a failed conversion; the last grid stays on screen.
+    pub fn fail(&mut self, e: &CanteraError) {
+        if let Some(msg) = error_message(e) {
+            self.error = Some(msg);
+        }
+    }
+
+    /// Applies and records an edit; returns the cells it changed.
+    pub fn edit(&mut self, e: Edit) -> Vec<UVec3> {
+        let Some(grid) = self.edited.as_mut() else {
+            return Vec::new();
+        };
+        let cells: Vec<UVec3> = e.changes.iter().map(|c| c.pos).collect();
+        if cells.is_empty() {
+            return cells;
+        }
+        if self.history.push(grid, e) {
+            self.notices.push(
+                "the oldest edits left the undo history (memory limit); they stay applied".into(),
+            );
+        }
+        self.unsaved = true;
+        cells
+    }
+
+    pub fn undo(&mut self) -> Vec<UVec3> {
+        let (Some(grid), Some(e)) = (self.edited.as_mut(), self.history.next_undo()) else {
+            return Vec::new();
+        };
+        let cells = e.changes.iter().map(|c| c.pos).collect();
+        self.history.undo(grid);
+        self.unsaved = true;
+        cells
+    }
+
+    pub fn redo(&mut self) -> Vec<UVec3> {
+        let (Some(grid), Some(e)) = (self.edited.as_mut(), self.history.next_redo()) else {
+            return Vec::new();
+        };
+        let cells = e.changes.iter().map(|c| c.pos).collect();
+        self.history.redo(grid);
+        self.unsaved = true;
+        cells
+    }
+
+    /// Writes the edited grid; the format comes from the extension.
+    pub fn export(&mut self, path: &Path) -> cantera_core::Result<()> {
+        let (Some(grid), Some(mc)) = (self.edited.as_ref(), self.mc) else {
+            return Err(CanteraError::Io(std::io::Error::other(
+                "nothing to export yet; open a model first",
+            )));
+        };
+        let materialized: BlockGrid = grid.materialize();
+        write_file(&materialized, mc, path)?;
+        self.unsaved = false;
+        Ok(())
+    }
+}
+
+/// Text for the error strip; `None` for superseded (cancelled) work. CLI
+/// flag names become plain words.
+pub fn error_message(e: &CanteraError) -> Option<String> {
+    if matches!(e, CanteraError::Cancelled) {
+        return None;
+    }
+    Some(
+        e.to_string()
+            .replace("--size, --height or --scale", "the size, height or scale"),
+    )
+}
+
+/// The materials list for the clipboard: one `id count` line per block.
+pub fn materials_text(counts: &[(String, u64)]) -> String {
+    counts
+        .iter()
+        .map(|(id, n)| {
+            let id = id.strip_prefix("minecraft:").unwrap_or(id);
+            format!("{id} {}\n", format_count(*n))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cantera_core::{version, EditKind, SizeSpec};
+    use serde::Deserialize;
+    use std::collections::HashMap;
+    use std::io::Read;
+
+    const STONE: &str = "minecraft:stone";
+    const OAK: &str = "minecraft:oak_planks";
+    const DIRT: &str = "minecraft:dirt";
+    const GOLD: &str = "minecraft:gold_block";
+
+    fn table() -> BlockTable {
+        BlockTable::from_json(
+            r#"{"format":1,"generated_from":["1.20"],"blocks":[
+            {"id":"minecraft:stone","rgb":[125,125,125],"added":"1.20"},
+            {"id":"minecraft:oak_planks","rgb":[160,130,80],"added":"1.20"}]}"#,
+        )
+        .unwrap()
+    }
+
+    fn solid(size: u32, id: &str) -> Arc<BlockGrid> {
+        Arc::new(BlockGrid {
+            size: UVec3::splat(size),
+            palette: vec!["minecraft:air".into(), id.into()],
+            cells: vec![1; (size * size * size) as usize],
+        })
+    }
+
+    fn model(size: u32) -> ModelParams {
+        ModelParams {
+            size: SizeSpec::Size(size),
+            up: None,
+        }
+    }
+
+    fn converted(path: &str, size: u32, base: Arc<BlockGrid>, palette: &[&str]) -> Converted {
+        Converted {
+            path: path.into(),
+            model: model(size),
+            grid: GridParams::default(),
+            base,
+            mc: version::latest(),
+            table: Arc::new(table()),
+            palette_ids: palette.iter().map(|s| s.to_string()).collect(),
+            warnings: vec![],
+        }
+    }
+
+    fn project_with(base: Arc<BlockGrid>) -> Project {
+        let mut p = Project::new(model(4), GridParams::default());
+        assert!(matches!(
+            p.apply(1, converted("a.stl", 4, base, &[STONE])),
+            Applied::Fresh
+        ));
+        p
+    }
+
+    fn paint(p: &mut Project, cell: UVec3, id: &str) -> Vec<UVec3> {
+        let g = p.edited.as_mut().unwrap();
+        let r = g.intern(id);
+        let e = g.plan_set(EditKind::Paint, &[(cell, r)]);
+        p.edit(e)
+    }
+
+    fn name_at(p: &Project, cell: UVec3) -> String {
+        let g = p.edited.as_ref().unwrap();
+        g.names()[g.cell(cell) as usize].clone()
+    }
+
+    #[test]
+    fn palette_change_keeps_edits() {
+        let mut p = project_with(solid(2, STONE));
+        paint(&mut p, UVec3::ZERO, DIRT);
+        assert!(p.unsaved);
+        let applied = p.apply(2, converted("a.stl", 4, solid(2, OAK), &[OAK, DIRT]));
+        assert!(matches!(applied, Applied::Rebased));
+        assert_eq!(name_at(&p, UVec3::ZERO), DIRT);
+        assert_eq!(name_at(&p, UVec3::ONE), OAK);
+        assert_eq!(p.history.len(), 1);
+        assert!(p.notices.is_empty());
+    }
+
+    #[test]
+    fn size_change_needs_confirmation_and_resets() {
+        let mut p = project_with(solid(2, STONE));
+        let a = Path::new("a.stl");
+        assert_eq!(p.discards_edits(a, &model(8)), None, "no edits yet");
+        paint(&mut p, UVec3::ZERO, DIRT);
+        assert_eq!(p.discards_edits(a, &model(4)), None);
+        assert_eq!(p.discards_edits(a, &model(8)), Some(1));
+        assert_eq!(p.discards_edits(Path::new("b.stl"), &model(4)), Some(1));
+        let applied = p.apply(2, converted("a.stl", 8, solid(4, STONE), &[STONE]));
+        assert!(matches!(applied, Applied::Fresh));
+        assert_eq!(p.edited.as_ref().unwrap().overlay_len(), 0);
+        assert!(p.history.is_empty());
+        assert!(!p.unsaved);
+    }
+
+    #[test]
+    fn older_generation_does_not_replace_newer() {
+        let mut p = Project::new(model(4), GridParams::default());
+        p.apply(5, converted("a.stl", 4, solid(2, STONE), &[STONE]));
+        let applied = p.apply(4, converted("a.stl", 4, solid(2, OAK), &[OAK]));
+        assert!(matches!(applied, Applied::Ignored));
+        assert_eq!(name_at(&p, UVec3::ZERO), STONE);
+    }
+
+    #[test]
+    fn failure_keeps_last_grid() {
+        let mut p = project_with(solid(2, STONE));
+        p.fail(&CanteraError::TooLarge { cells: 5, limit: 4 });
+        assert!(p.error.is_some());
+        assert_eq!(name_at(&p, UVec3::ZERO), STONE);
+        p.error = None;
+        p.fail(&CanteraError::Cancelled);
+        assert!(p.error.is_none());
+    }
+
+    #[test]
+    fn error_message_drops_cli_flags() {
+        let msg = error_message(&CanteraError::TooLarge { cells: 5, limit: 4 }).unwrap();
+        assert!(msg.contains("lower the size, height or scale"), "{msg}");
+        assert!(!msg.contains("--"), "{msg}");
+        assert_eq!(error_message(&CanteraError::Cancelled), None);
+    }
+
+    #[test]
+    fn undo_and_redo_return_changed_cells() {
+        let mut p = project_with(solid(2, STONE));
+        let cells = paint(&mut p, UVec3::ONE, DIRT);
+        assert_eq!(cells, [UVec3::ONE]);
+        assert_eq!(p.undo(), [UVec3::ONE]);
+        assert_eq!(name_at(&p, UVec3::ONE), STONE);
+        assert_eq!(p.redo(), [UVec3::ONE]);
+        assert_eq!(name_at(&p, UVec3::ONE), DIRT);
+        assert!(p.redo().is_empty());
+    }
+
+    #[test]
+    fn edited_block_outside_palette_gets_notice() {
+        let mut p = project_with(solid(2, STONE));
+        paint(&mut p, UVec3::ZERO, GOLD);
+        p.apply(2, converted("a.stl", 4, solid(2, STONE), &[STONE]));
+        assert_eq!(
+            p.notices,
+            ["edited block minecraft:gold_block is not in the current palette; kept as is"]
+        );
+    }
+
+    #[test]
+    fn materials_text_format() {
+        let counts = vec![(STONE.to_string(), 130), ("mod:thing".to_string(), 3)];
+        assert_eq!(
+            materials_text(&counts),
+            "stone 130 (2 stacks + 2)\nmod:thing 3\n"
+        );
+    }
+
+    fn ungzip(path: &Path) -> Vec<u8> {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap())
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Schem {
+        width: i16,
+        height: i16,
+        length: i16,
+        palette: HashMap<String, i32>,
+        block_data: fastnbt::ByteArray,
+    }
+
+    fn schem_names(path: &Path) -> (UVec3, Vec<String>) {
+        let s: Schem = fastnbt::from_bytes(&ungzip(path)).unwrap();
+        let mut by_index = HashMap::new();
+        for (name, i) in &s.palette {
+            by_index.insert(*i as u32, name.clone());
+        }
+        let mut names = Vec::new();
+        let (mut value, mut shift) = (0u32, 0);
+        for &b in s.block_data.iter() {
+            let b = b as u8;
+            value |= ((b & 0x7f) as u32) << shift;
+            if b & 0x80 == 0 {
+                names.push(by_index[&value].clone());
+                value = 0;
+                shift = 0;
+            } else {
+                shift += 7;
+            }
+        }
+        let size = UVec3::new(s.width as u32, s.height as u32, s.length as u32);
+        (size, names)
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Lite {
+        regions: HashMap<String, Region>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Region {
+        size: Xyz,
+        block_state_palette: Vec<State>,
+        block_states: fastnbt::LongArray,
+    }
+
+    #[derive(Deserialize)]
+    struct Xyz {
+        x: i32,
+        y: i32,
+        z: i32,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct State {
+        name: String,
+    }
+
+    fn litematic_names(path: &Path) -> (UVec3, Vec<String>) {
+        let lite: Lite = fastnbt::from_bytes(&ungzip(path)).unwrap();
+        let region = lite.regions.into_values().next().unwrap();
+        let size = UVec3::new(
+            region.size.x as u32,
+            region.size.y as u32,
+            region.size.z as u32,
+        );
+        let count = (size.x * size.y * size.z) as usize;
+        let len = region.block_state_palette.len();
+        let bits = (usize::BITS - len.saturating_sub(1).leading_zeros()).max(2) as u64;
+        let mask = (1u64 << bits) - 1;
+        let longs: Vec<u64> = region.block_states.iter().map(|&l| l as u64).collect();
+        let names = (0..count as u64)
+            .map(|i| {
+                let start = i * bits;
+                let (lo, off) = ((start / 64) as usize, start % 64);
+                let mut v = longs[lo] >> off;
+                if off + bits > 64 {
+                    v |= longs[lo + 1] << (64 - off);
+                }
+                region.block_state_palette[(v & mask) as usize].name.clone()
+            })
+            .collect();
+        (size, names)
+    }
+
+    #[test]
+    fn export_matches_materialize() {
+        let mut p = project_with(solid(3, STONE));
+        let g = p.edited.as_mut().unwrap();
+        let e = g.plan_set(EditKind::Remove, &[(UVec3::ZERO, 0)]);
+        p.edit(e);
+        paint(&mut p, UVec3::ONE, GOLD);
+        let m = p.edited.as_ref().unwrap().materialize();
+        let expected: Vec<String> = m
+            .cells
+            .iter()
+            .map(|&c| m.palette[c as usize].clone())
+            .collect();
+        assert!(expected.contains(&GOLD.to_string()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let schem = dir.path().join("out.schem");
+        p.export(&schem).unwrap();
+        assert!(!p.unsaved);
+        assert_eq!(schem_names(&schem), (m.size, expected.clone()));
+
+        let lite = dir.path().join("out.litematic");
+        p.export(&lite).unwrap();
+        assert_eq!(litematic_names(&lite), (m.size, expected));
+    }
+
+    #[test]
+    fn export_without_a_grid_is_an_error() {
+        let mut p = Project::new(model(4), GridParams::default());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(p.export(&dir.path().join("x.schem")).is_err());
+    }
+}

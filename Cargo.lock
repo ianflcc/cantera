@@ -696,9 +696,12 @@ version = "0.1.0"
 dependencies = [
  "cantera-core",
  "eframe",
+ "fastnbt",
+ "flate2",
  "glam",
  "image",
  "rayon",
+ "serde",
  "serde_json",
  "tempfile",
  "zip",
