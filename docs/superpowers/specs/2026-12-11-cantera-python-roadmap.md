@@ -250,9 +250,13 @@ aspillera detrás de una escalera de mano, farolas flotando por usar la altura
 de otra columna), que es el uso que se busca; (2) el MCP ejecuta el código que
 recibe con `exec`, igual que un prompt de Python, y lo avisa en su docstring;
 (3) `fingerprint` hashea nombres y posiciones, no los bytes del archivo, porque
-los `.litematic` llevan marcas de tiempo. Pendiente fuera de este entorno:
-probar la skill dentro de una sesión de Claude Code con un agente que solo lea
-la guía.
+los `.litematic` llevan marcas de tiempo. Criterio de cierre verificado (2026-12-11): una sesión headless de Claude Code
+(`claude -p`, v2.1.314) en una carpeta vacía con solo la skill `cantera-build`
+instalada, sin los ejemplos, leyó la guía, construyó una aldea de 6 casas con
+calles, 16 farolas y 7 árboles (3844 bloques, sin bucles sobre bloques), miró
+los renders, corrigió dos detalles y terminó con `check()` limpio; al volver a
+ejecutar su script por separado `check()` también salió limpio. Es una sola
+corrida, no una estadística.
 
 **Terminado cuando:** un agente, partiendo solo de la guía, construye un
 pueblo completo sin errores de `check()` y el flujo con la skill funciona en
