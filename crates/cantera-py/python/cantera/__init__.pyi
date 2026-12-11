@@ -25,6 +25,9 @@ How to build well
 * Two corners always include both corners: ``box((0,0,0), (9,0,9), ...)`` is
   10 x 1 x 10 blocks.
 * Same seed, same result: ``mix`` is deterministic.
+* Look at what you built: ``w.render("shot.png")`` draws it (isometric by
+  default) and ``w.render("top.png", view="top", grid=True)`` gives a map with
+  coordinates, so you can find what to fix. Build, render, look, correct.
 
 Errors
 ------
@@ -271,6 +274,28 @@ class SaveSummary:
     version: str
     """Minecraft version the file was written for."""
 
+class Image:
+    """A rendered picture, made by ``World.render()``."""
+
+    width: int
+    """Width in pixels."""
+    height: int
+    """Height in pixels."""
+    backend: str
+    """``"gpu"`` or ``"cpu"``: which engine drew it."""
+    path: Optional[str]
+    """The PNG file it was saved to, or ``None``."""
+    quads: int
+    """Rectangles drawn (faces merged); a rough measure of the scene's size."""
+    def pixel(self, x: int, y: int) -> Tuple[int, int, int, int]:
+        """The ``(r, g, b, a)`` of a pixel; row 0 is the top."""
+    def png(self) -> bytes:
+        """The picture as PNG bytes."""
+    def rgba(self) -> bytes:
+        """Raw pixels: ``width * height * 4`` bytes, RGBA, row 0 first."""
+    def save(self, path: Union[str, PathLike[str]]) -> None:
+        """Writes the picture as a PNG file."""
+
 class World:
     """A Minecraft build of any size.
 
@@ -374,6 +399,53 @@ class World:
         ``CanteraWarning`` and listed in ``SaveSummary.warnings``.
 
         Raises ``EmptyWorldError`` when there is nothing to save.
+        """
+    def render(
+        self,
+        path: Union[str, PathLike[str], None] = None,
+        view: str = "iso",
+        *,
+        angle: Union[int, str, None] = None,
+        side: str = "south",
+        y: Optional[int] = None,
+        size: Optional[Tuple[int, int]] = None,
+        region: Optional[RegionLike] = None,
+        eye: Optional[Coord] = None,
+        target: Optional[Coord] = None,
+        fov: float = 60.0,
+        grid: bool = False,
+        axes: bool = False,
+        backend: str = "auto",
+        background: Optional[Tuple[int, int, int]] = None,
+        supersample: int = 2,
+    ) -> Image:
+        """A picture of the build, to see what you made.
+
+        ``view`` picks the camera:
+
+        * ``"iso"``: isometric from a corner; ``angle`` is 0-3 or ``"ne"``,
+          ``"se"``, ``"sw"``, ``"nw"``.
+        * ``"top"``: straight down with north at the top and east on the right.
+        * ``"side"``: horizontal, looking from ``side`` (``"north"``,
+          ``"south"``, ``"east"`` or ``"west"``).
+        * ``"slice"``: the single layer at height ``y``, seen from above.
+        * ``"free"``: a perspective camera at ``eye`` looking at ``target``
+          with ``fov`` degrees of view.
+
+        ``region`` frames that part (a ``Box`` or two corners) and draws only
+        it, so you can zoom in on a detail. ``grid=True`` writes block
+        coordinates on the picture and ``axes=True`` draws x (red), y (green)
+        and z (blue) from the lowest corner. ``size`` is ``(width, height)`` in
+        pixels (default ``(1024, 768)``); ``supersample`` 1-4 smooths edges.
+
+        With ``path`` (a ``.png``) the file is written; the returned ``Image``
+        holds the pixels either way. The GPU is used when there is one;
+        otherwise the CPU draws the same picture, only slower
+        (``backend="cpu"`` forces it, ``"gpu"`` raises ``RuntimeError`` when
+        there is no adapter). Meshes are kept between calls, so re-rendering
+        after a small change only redraws what changed.
+
+        Raises ``EmptyWorldError`` when there is nothing in view.
         """
     def __len__(self) -> int:
         """Number of non-air blocks."""

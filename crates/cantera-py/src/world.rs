@@ -4,6 +4,7 @@ use crate::block::{to_block, PyBlock};
 use crate::errors::{describe, from_core, with_call, CanteraWarning};
 use crate::geom::{extent, ivec3, to_box, PyBox};
 use crate::pattern::to_pattern;
+use crate::render::{self, PyImage, RenderCache};
 use crate::shapes::{check_length, parse_axis, to_shape, AnyShape};
 use cantera_core::version::McVersion;
 use cantera_core::version::{find, latest};
@@ -39,6 +40,7 @@ fn version_named(name: &str, call: &str) -> PyResult<&'static McVersion> {
 pub struct PyWorld {
     inner: World,
     version: &'static McVersion,
+    renders: RenderCache,
 }
 
 fn too_big(shape: &impl Shape, call: &str) -> PyResult<()> {
@@ -70,6 +72,7 @@ impl PyWorld {
         Ok(PyWorld {
             inner: World::new(),
             version,
+            renders: RenderCache::default(),
         })
     }
 
@@ -371,7 +374,68 @@ impl PyWorld {
         PyWorld {
             inner: self.inner.clone(),
             version: self.version,
+            renders: RenderCache::default(),
         }
+    }
+
+    /// A picture of the build, to see what you made.
+    ///
+    /// `view` is `"iso"` (from a corner: `angle` 0-3 or `"ne"`, `"se"`,
+    /// `"sw"`, `"nw"`), `"top"` (north up), `"side"` (looking from `side`:
+    /// `"north"`, `"south"`, `"east"` or `"west"`), `"slice"` (the layer at
+    /// height `y`, seen from above) or `"free"` (a camera at `eye` looking at
+    /// `target`, with `fov` degrees of view). `region` frames and keeps only
+    /// that part. With `path` (a `.png`) the file is written as well; the
+    /// returned `Image` holds the pixels either way. `grid=True` draws block
+    /// coordinates, `axes=True` the x (red), y (green) and z (blue) axes.
+    /// The GPU is used when there is one, else the CPU draws it, slower.
+    #[pyo3(signature = (
+        path=None, view="iso", *, angle=None, side="south", y=None, size=None,
+        region=None, eye=None, target=None, fov=60.0, grid=false, axes=false,
+        backend="auto", background=None, supersample=2
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn render(
+        &mut self,
+        py: Python<'_>,
+        path: Option<PathBuf>,
+        view: &str,
+        angle: Option<&Bound<'_, PyAny>>,
+        side: &str,
+        y: Option<i32>,
+        size: Option<&Bound<'_, PyAny>>,
+        region: Option<&Bound<'_, PyAny>>,
+        eye: Option<&Bound<'_, PyAny>>,
+        target: Option<&Bound<'_, PyAny>>,
+        fov: f32,
+        grid: bool,
+        axes: bool,
+        backend: &str,
+        background: Option<(u8, u8, u8)>,
+        supersample: u32,
+    ) -> PyResult<PyImage> {
+        render::render(
+            py,
+            &mut self.inner,
+            &mut self.renders,
+            render::Args {
+                path,
+                view,
+                angle,
+                side,
+                y,
+                size,
+                region,
+                eye,
+                target,
+                fov,
+                grid,
+                axes,
+                backend,
+                background,
+                supersample,
+            },
+        )
     }
 
     /// Frees memory held by sections that are all air or keep stale palettes.
