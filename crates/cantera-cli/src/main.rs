@@ -33,6 +33,30 @@ enum Command {
         #[command(subcommand)]
         command: PaletteCommand,
     },
+    /// Manage the block color table
+    Colors {
+        #[command(subcommand)]
+        command: ColorsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ColorsCommand {
+    /// Generate a color table from Minecraft client jars and resource packs
+    Build {
+        /// Client jar (.minecraft/versions/<v>/<v>.jar); repeat for several versions
+        #[arg(long = "jar", required = true)]
+        jars: Vec<PathBuf>,
+        /// Resource pack zip layered on top of the jars; repeat, later ones win
+        #[arg(long = "resource-pack")]
+        resource_packs: Vec<PathBuf>,
+        /// Where to write the JSON table
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Overwrite the output file if it exists
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -189,6 +213,33 @@ fn palette_show(palette: &str, colors: Option<PathBuf>, mc_version: Option<Strin
     Ok(())
 }
 
+fn colors_build(
+    jars: &[PathBuf],
+    resource_packs: &[PathBuf],
+    output: &Path,
+    force: bool,
+) -> Result<()> {
+    if output.exists() && !force {
+        bail!(
+            "{} already exists (use --force to overwrite it)",
+            output.display()
+        );
+    }
+    let report = CliReport::new();
+    let result = cantera_core::colorgen::build_table(jars, resource_packs, &report);
+    report.finish();
+    let table = result?;
+    std::fs::write(output, table.to_json()?)
+        .with_context(|| format!("could not write {}", output.display()))?;
+    println!(
+        "✔ {} — {} blocks from {}",
+        output.display(),
+        table.blocks.len(),
+        table.generated_from.join(", ")
+    );
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Convert(args) => convert(args),
@@ -204,6 +255,15 @@ fn run(cli: Cli) -> Result<()> {
                     mc_version,
                 },
         } => palette_show(&palette, colors, mc_version),
+        Command::Colors {
+            command:
+                ColorsCommand::Build {
+                    jars,
+                    resource_packs,
+                    output,
+                    force,
+                },
+        } => colors_build(&jars, &resource_packs, &output, force),
     }
 }
 

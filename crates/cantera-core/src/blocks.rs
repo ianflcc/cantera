@@ -56,6 +56,26 @@ impl BlockTable {
         Self::from_json(&std::fs::read_to_string(path)?)
     }
 
+    /// Pretty JSON with one block per line, so regenerated tables diff well.
+    pub fn to_json(&self) -> Result<String> {
+        let generated_from = serde_json::to_string(&self.generated_from).map_err(parse_err)?;
+        let blocks = self
+            .blocks
+            .iter()
+            .map(|b| {
+                Ok(format!(
+                    "    {}",
+                    serde_json::to_string(b).map_err(parse_err)?
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!(
+            "{{\n  \"format\": {},\n  \"generated_from\": {generated_from},\n  \"blocks\": [\n{}\n  ]\n}}\n",
+            self.format,
+            blocks.join(",\n")
+        ))
+    }
+
     pub fn get(&self, id: &str) -> Option<&BlockColor> {
         self.blocks.iter().find(|b| b.id == id)
     }

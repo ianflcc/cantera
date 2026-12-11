@@ -166,3 +166,108 @@ fn palette_show_respects_version() {
         .assert()
         .code(1);
 }
+
+/// Minimal client jar: version.json plus one plain `stone` block.
+fn write_fake_jar(path: &Path, version: &str, world: i64) {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let opts = zip::write::SimpleFileOptions::default();
+    let mut add = |name: &str, bytes: &[u8]| {
+        zip.start_file(name, opts).unwrap();
+        zip.write_all(bytes).unwrap();
+    };
+    add(
+        "version.json",
+        format!(r#"{{"id":"{version}","world_version":{world}}}"#).as_bytes(),
+    );
+    add(
+        "assets/minecraft/blockstates/stone.json",
+        br#"{"variants":{"":{"model":"minecraft:block/stone"}}}"#,
+    );
+    add(
+        "assets/minecraft/models/block/stone.json",
+        br#"{"parent":"minecraft:block/cube_all","textures":{"all":"minecraft:block/stone"}}"#,
+    );
+    let mut png = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([100, 100, 100, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    add(
+        "assets/minecraft/textures/block/stone.png",
+        &png.into_inner(),
+    );
+    zip.finish().unwrap();
+}
+
+#[test]
+fn colors_build_writes_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("1.20.jar");
+    write_fake_jar(&jar, "1.20", 3463);
+    let out = dir.path().join("table.json");
+    cantera()
+        .args(["colors", "build", "--jar"])
+        .arg(&jar)
+        .arg("-o")
+        .arg(&out)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 blocks"));
+    let json = std::fs::read_to_string(&out).unwrap();
+    assert!(json.contains("minecraft:stone"));
+    // The result is usable straight away as a --colors table.
+    cantera()
+        .args(["palette", "show", "all", "--mc-version", "1.20", "--colors"])
+        .arg(&out)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("minecraft:stone"));
+}
+
+#[test]
+fn colors_build_refuses_overwrite_without_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("1.20.jar");
+    write_fake_jar(&jar, "1.20", 3463);
+    let out = dir.path().join("table.json");
+    std::fs::write(&out, "keep me").unwrap();
+    cantera()
+        .args(["colors", "build", "--jar"])
+        .arg(&jar)
+        .arg("-o")
+        .arg(&out)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("already exists"));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep me");
+    cantera()
+        .args(["colors", "build", "--force", "--jar"])
+        .arg(&jar)
+        .arg("-o")
+        .arg(&out)
+        .assert()
+        .success();
+}
+
+#[test]
+fn colors_build_needs_a_jar() {
+    cantera()
+        .args(["colors", "build", "-o", "x.json"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn colors_build_reports_a_bad_jar() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.jar");
+    std::fs::write(&bad, "nope").unwrap();
+    cantera()
+        .args(["colors", "build", "--jar"])
+        .arg(&bad)
+        .arg("-o")
+        .arg(dir.path().join("t.json"))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("bad.jar"));
+}

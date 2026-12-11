@@ -4,6 +4,7 @@
 
 pub mod blocks;
 pub mod color;
+pub mod colorgen;
 pub mod error;
 pub mod export;
 pub mod fill;

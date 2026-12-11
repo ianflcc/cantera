@@ -17,7 +17,7 @@ stl_io = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 fastnbt = "2"
 flate2 = "1"
-zip = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"
