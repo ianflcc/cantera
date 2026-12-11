@@ -5,7 +5,7 @@ use crate::assets::{err, face_textures, open_zip, read_version, Layers};
 use crate::error::Result;
 use crate::mesh::Texture;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// One face texture; `key` is its path inside the archives (a dedup key).
@@ -46,6 +46,12 @@ fn first_frame(png: &[u8]) -> Option<Texture> {
         height: rows,
         rgba,
     })
+}
+
+/// `(id, world_version)` from a client jar's `version.json`.
+pub fn jar_version(jar: &Path) -> Result<(String, i64)> {
+    let mut zip = open_zip(jar)?;
+    read_version(&mut zip).map_err(|m| err(format!("{}: {m}", jar.display())))
 }
 
 impl TextureLibrary {
@@ -241,6 +247,14 @@ mod tests {
             ];
             assert_eq!(rgb, block.rgb, "{}", block.id);
         }
+    }
+
+    #[test]
+    fn jar_version_reads_version_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = fake_jar(dir.path());
+        assert_eq!(jar_version(&jar).unwrap(), ("1.21.4".to_string(), 4189));
+        assert!(jar_version(&dir.path().join("missing.jar")).is_err());
     }
 
     #[test]

@@ -2,10 +2,11 @@
 //! `state`, `jobs` and `view`; this file only wires them to egui.
 
 use crate::jobs::{Debouncer, Event, Job, Output, Worker};
-use crate::settings::{default_minecraft_dirs, find_jars, JarCandidate, Settings, STORAGE_KEY};
-use crate::state::{
-    error_message, filter_counts, materials_text, search_blocks, Applied, Project,
+use crate::settings::{
+    default_minecraft_dirs, find_jars_last_played_first, game_version, JarCandidate, Settings,
+    STORAGE_KEY,
 };
+use crate::state::{error_message, filter_counts, materials_text, search_blocks, Applied, Project};
 use crate::tools::{apply_tool, outline_cell, Tool, ToolAction};
 use crate::view::atlas::{block_keys, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
@@ -80,6 +81,8 @@ pub struct CanteraApp {
     materials_query: String,
     jars: Vec<PathBuf>,
     packs: Vec<PathBuf>,
+    /// Version of the first jar: the default export version.
+    game: Option<&'static version::McVersion>,
     last_dir: Option<PathBuf>,
     first_run_done: bool,
     first_run: Option<Vec<(JarCandidate, bool)>>,
@@ -163,6 +166,7 @@ impl CanteraApp {
             materials_query: String::new(),
             jars: settings.jars.clone(),
             packs: settings.packs.clone(),
+            game: game_version(&settings.jars),
             last_dir: settings.last_dir.clone(),
             first_run_done: settings.first_run_done,
             first_run: None,
@@ -193,6 +197,13 @@ impl CanteraApp {
     // ---- jobs ---------------------------------------------------------
 
     fn load_textures(&mut self) {
+        let game = game_version(&self.jars);
+        if game != self.game {
+            self.game = game;
+            if self.project.grid.mc_version.is_none() {
+                self.request_convert(false);
+            }
+        }
         if self.jars.is_empty() {
             self.faces.clear();
             return;
@@ -226,10 +237,14 @@ impl CanteraApp {
             }
         }
         self.committed = (Some(path.clone()), self.project.model.clone());
+        let mut grid = self.project.grid.clone();
+        if grid.mc_version.is_none() {
+            grid.mc_version = self.game.map(|v| v.name.to_string());
+        }
         self.convert_gen = self.worker.submit(Job::Convert {
             path,
             model: self.project.model.clone(),
-            grid: self.project.grid.clone(),
+            grid,
         });
         self.busy = true;
         self.progress = None;
@@ -333,7 +348,7 @@ impl CanteraApp {
         let mut picked_one = false;
         default_minecraft_dirs()
             .iter()
-            .flat_map(|d| find_jars(d))
+            .flat_map(|d| find_jars_last_played_first(d))
             .map(|c| {
                 let pick = c.usable && !picked_one;
                 picked_one |= pick;
@@ -853,14 +868,20 @@ impl CanteraApp {
             }
         }
 
-        let latest = version::latest().name;
+        let auto = match self.game {
+            Some(v) => format!("Auto: {} (your game)", v.name),
+            None => format!("Auto: {} (newest)", version::latest().name),
+        };
         egui::ComboBox::from_label("Minecraft version")
-            .selected_text(grid.mc_version.as_deref().unwrap_or(latest))
+            .selected_text(grid.mc_version.clone().unwrap_or_else(|| auto.clone()))
             .show_ui(ui, |ui| {
+                grid_changed |= ui
+                    .selectable_value(&mut grid.mc_version, None, auto)
+                    .on_hover_text("The version of your first client jar, else the newest")
+                    .changed();
                 for v in version::VERSIONS.iter().rev() {
-                    let value = (v.name != latest).then(|| v.name.to_string());
                     grid_changed |= ui
-                        .selectable_value(&mut grid.mc_version, value, v.name)
+                        .selectable_value(&mut grid.mc_version, Some(v.name.to_string()), v.name)
                         .changed();
                 }
             });

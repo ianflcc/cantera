@@ -48,6 +48,16 @@ pub fn latest() -> &'static McVersion {
     VERSIONS.last().expect("VERSIONS is not empty")
 }
 
+/// The version to target for a game with this world data version: the
+/// newest known one that is not newer than the game. `None` for games older
+/// than every known version.
+pub fn for_data_version(data_version: i64) -> Option<&'static McVersion> {
+    VERSIONS
+        .iter()
+        .rev()
+        .find(|v| i64::from(v.data_version) <= data_version)
+}
+
 /// Litematica `(Version, SubVersion)` for a world data version.
 pub fn litematic_version(data_version: i32) -> (i32, i32) {
     if data_version >= 3837 {
@@ -93,6 +103,15 @@ mod tests {
         for (name, world_version) in [("1.20", 3463), ("1.21.11", 4671), ("26.2", 4903)] {
             assert_eq!(find(name).unwrap().data_version, world_version, "{name}");
         }
+    }
+
+    #[test]
+    fn for_data_version_picks_newest_not_newer() {
+        assert_eq!(for_data_version(4671).unwrap().name, "1.21.11");
+        assert_eq!(for_data_version(4700).unwrap().name, "1.21.11");
+        assert_eq!(for_data_version(99_999).unwrap().name, latest().name);
+        assert_eq!(for_data_version(3463).unwrap().name, "1.20");
+        assert!(for_data_version(3000).is_none());
     }
 
     #[test]

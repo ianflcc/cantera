@@ -1,5 +1,7 @@
 //! What the app remembers between runs, and where Minecraft's jars are.
 
+use cantera_core::textures::jar_version;
+use cantera_core::version::{self, McVersion};
 use cantera_core::{GridParams, ModelParams};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -84,6 +86,52 @@ pub fn find_jars(mc_dir: &Path) -> Vec<JarCandidate> {
     out
 }
 
+/// The version folder of the launcher profile used most recently, from
+/// `launcher_profiles.json` (`lastVersionId` of the newest `lastUsed`).
+pub fn last_played(mc_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(mc_dir.join("launcher_profiles.json")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    json.get("profiles")?
+        .as_object()?
+        .values()
+        .filter_map(|p| {
+            // Timestamps come in several ISO forms; the first 19 characters
+            // (date and time) compare correctly as text.
+            let used = p.get("lastUsed")?.as_str()?;
+            let id = p.get("lastVersionId")?.as_str()?;
+            let used: String = used.chars().take(19).collect();
+            mc_dir
+                .join("versions")
+                .join(id)
+                .is_dir()
+                .then(|| (used, id.to_string()))
+        })
+        .max()
+        .map(|(_, id)| id)
+}
+
+/// Jars of `mc_dir` with the last played version first (then newest name
+/// first, as [`find_jars`]).
+pub fn find_jars_last_played_first(mc_dir: &Path) -> Vec<JarCandidate> {
+    let mut jars = find_jars(mc_dir);
+    if let Some(id) = last_played(mc_dir) {
+        let jar = mc_dir.join("versions").join(&id).join(format!("{id}.jar"));
+        if let Some(i) = jars.iter().position(|c| c.path == jar) {
+            let c = jars.remove(i);
+            jars.insert(0, c);
+        }
+    }
+    jars
+}
+
+/// The version to export for by default: the first configured jar's game
+/// version (see [`version::for_data_version`]). `None` without a readable
+/// jar, or for a game older than every known version.
+pub fn game_version(jars: &[PathBuf]) -> Option<&'static McVersion> {
+    let (_, world) = jar_version(jars.first()?).ok()?;
+    version::for_data_version(world)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +195,49 @@ mod tests {
         let found = find_jars(mc.path());
         assert_eq!(found.len(), 1);
         assert!(!found[0].usable);
+    }
+
+    #[test]
+    fn last_played_profile_jar_comes_first() {
+        let mc = tempfile::tempdir().unwrap();
+        let versions = mc.path().join("versions");
+        for v in ["1.20.1", "1.21.4", "fabric-1.21.11"] {
+            fs::create_dir_all(versions.join(v)).unwrap();
+            let jar = fake_jar(&versions.join(v));
+            fs::rename(jar, versions.join(v).join(format!("{v}.jar"))).unwrap();
+        }
+        assert_eq!(last_played(mc.path()), None, "no profiles file");
+        fs::write(
+            mc.path().join("launcher_profiles.json"),
+            r#"{"profiles":{
+                "a":{"lastUsed":"2026-11-27T12:53:51-0600","lastVersionId":"1.21.4"},
+                "b":{"lastUsed":"2026-12-11T03:38:12.165Z","lastVersionId":"1.20.1"},
+                "c":{"lastUsed":"2027-01-01T00:00:00.000Z","lastVersionId":"gone"},
+                "d":{"lastUsed":"1970-01-02T00:00:00.000Z","lastVersionId":"latest-release"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(last_played(mc.path()).as_deref(), Some("1.20.1"));
+        let order: Vec<_> = find_jars_last_played_first(mc.path())
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(
+            order,
+            [
+                versions.join("1.20.1").join("1.20.1.jar"),
+                versions.join("fabric-1.21.11").join("fabric-1.21.11.jar"),
+                versions.join("1.21.4").join("1.21.4.jar"),
+            ]
+        );
+    }
+
+    #[test]
+    fn game_version_comes_from_the_first_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = fake_jar(dir.path());
+        assert_eq!(game_version(&[jar.clone()]).unwrap().name, "1.21.4");
+        assert!(game_version(&[]).is_none());
+        assert!(game_version(&[dir.path().join("nope.jar"), jar]).is_none());
     }
 
     #[test]
