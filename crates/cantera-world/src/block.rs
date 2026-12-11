@@ -54,6 +54,11 @@ fn canonical(id: &str) -> String {
     join(&base, &properties(&id))
 }
 
+/// Whether `index` was ever handed out by the interner.
+pub(crate) fn known(index: u32) -> bool {
+    (index as usize) < interner().read().unwrap().0.len()
+}
+
 /// Interns `id` after canonicalizing it, without checking the registry:
 /// for ids read from existing files, which may come from mods.
 pub(crate) fn intern_unchecked(id: &str) -> BlockId {
