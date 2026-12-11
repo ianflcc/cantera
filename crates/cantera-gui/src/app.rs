@@ -2,6 +2,7 @@
 //! `state`, `jobs` and `view`; this file only wires them to egui.
 
 use crate::jobs::{Debouncer, Event, Job, Output, Worker};
+use crate::settings::{default_minecraft_dirs, find_jars, JarCandidate, Settings, STORAGE_KEY};
 use crate::state::{error_message, materials_text, search_blocks, Applied, Project};
 use crate::tools::{apply_tool, Tool, ToolAction};
 use crate::view::atlas::{block_keys, flat_tile, Atlas};
@@ -10,8 +11,8 @@ use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, Quad};
 use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use cantera_core::{
-    format_count, version, BlockFaces, FillMode, GridParams, ModelParams, PaletteSource, SizeSpec,
-    Stage, Up, PRESETS,
+    format_count, version, BlockFaces, FillMode, ModelParams, PaletteSource, SizeSpec, Stage, Up,
+    PRESETS,
 };
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
@@ -76,6 +77,12 @@ pub struct CanteraApp {
     replace_query: String,
     jars: Vec<PathBuf>,
     packs: Vec<PathBuf>,
+    last_dir: Option<PathBuf>,
+    first_run_done: bool,
+    first_run: Option<Vec<(JarCandidate, bool)>>,
+    show_settings: bool,
+    settings_error: Option<String>,
+    building_colors: bool,
     size_mode: SizeMode,
     size_value: u32,
     scale_value: f32,
@@ -113,9 +120,13 @@ impl CanteraApp {
         let ctx = cc.egui_ctx.clone();
         let worker = Worker::spawn(Box::new(move || ctx.request_repaint()));
         let (mesh_tx, mesh_rx) = channel();
-        let model = ModelParams::default();
+        let settings: Settings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, STORAGE_KEY))
+            .unwrap_or_default();
+        let model = settings.model.clone();
         let mut app = CanteraApp {
-            project: Project::new(model.clone(), GridParams::default()),
+            project: Project::new(model.clone(), settings.grid.clone()),
             worker,
             convert_gen: 0,
             assets_gen: 0,
@@ -144,14 +155,26 @@ impl CanteraApp {
             active_query: String::new(),
             replace_from: None,
             replace_query: String::new(),
-            jars: Vec::new(),
-            packs: Vec::new(),
+            jars: settings.jars.clone(),
+            packs: settings.packs.clone(),
+            last_dir: settings.last_dir.clone(),
+            first_run_done: settings.first_run_done,
+            first_run: None,
+            show_settings: false,
+            settings_error: None,
+            building_colors: false,
             size_mode: SizeMode::Size,
             size_value: 64,
             scale_value: 1.0,
             interior_text: String::new(),
             block_text: String::new(),
         };
+        app.sync_size_widgets();
+        app.interior_text = app.project.grid.interior.clone().unwrap_or_default();
+        app.block_text = app.project.grid.block.clone().unwrap_or_default();
+        if !app.first_run_done {
+            app.first_run = Some(Self::detected_jars());
+        }
         app.load_textures();
         if let Some(path) = std::env::args_os().nth(1) {
             app.open(PathBuf::from(path));
@@ -250,7 +273,7 @@ impl CanteraApp {
                             self.busy = false;
                             self.project.fail(&e);
                         } else if gen == self.assets_gen {
-                            self.assets_failed(&e);
+                            self.assets_failed(ctx, &e);
                         }
                     }
                 },
@@ -271,15 +294,243 @@ impl CanteraApp {
     }
 
     fn colors_built(&mut self, path: PathBuf) {
+        self.building_colors = false;
         self.project.grid.colors = Some(path);
         self.request_convert(false);
     }
 
-    fn assets_failed(&mut self, e: &cantera_core::CanteraError) {
+    fn assets_failed(&mut self, ctx: &egui::Context, e: &cantera_core::CanteraError) {
+        self.building_colors = false;
         self.faces.clear();
-        if let Some(msg) = error_message(e) {
-            self.project.notices.push(format!("textures: {msg}"));
+        self.settings_error = error_message(e);
+        self.rebuild_atlas(ctx);
+        self.upload_all();
+    }
+
+    // ---- settings -------------------------------------------------------
+
+    fn settings(&self) -> Settings {
+        Settings {
+            jars: self.jars.clone(),
+            packs: self.packs.clone(),
+            colors: self.project.grid.colors.clone(),
+            last_dir: self.last_dir.clone(),
+            model: self.project.model.clone(),
+            grid: self.project.grid.clone(),
+            first_run_done: self.first_run_done,
         }
+    }
+
+    fn detected_jars() -> Vec<(JarCandidate, bool)> {
+        let mut picked_one = false;
+        default_minecraft_dirs()
+            .iter()
+            .flat_map(|d| find_jars(d))
+            .map(|c| {
+                let pick = c.usable && !picked_one;
+                picked_one |= pick;
+                (c, pick)
+            })
+            .collect()
+    }
+
+    fn remember_dir(&mut self, path: &Path) {
+        self.last_dir = path.parent().map(Path::to_path_buf);
+    }
+
+    fn first_run_window(&mut self, ctx: &egui::Context) {
+        let Some(candidates) = self.first_run.as_mut() else {
+            return;
+        };
+        let mut done = None;
+        egui::Window::new("Game textures")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(
+                    "cantera can show the real block textures, read from your own Minecraft \
+                     files (nothing is bundled).",
+                );
+                if candidates.is_empty() {
+                    ui.weak(
+                        "No Minecraft installation was found. You can choose a client jar \
+                         later in File → Settings…, or keep flat colors.",
+                    );
+                } else {
+                    ui.label("Use these client jars:");
+                    for (c, on) in candidates.iter_mut() {
+                        ui.add_enabled_ui(c.usable, |ui| {
+                            ui.checkbox(on, c.path.display().to_string())
+                                .on_disabled_hover_text("no textures inside; choose another jar");
+                        });
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Use selected").clicked() {
+                        done = Some(true);
+                    }
+                    if ui.button("Keep flat colors").clicked() {
+                        done = Some(false);
+                    }
+                });
+            });
+        if let Some(use_them) = done {
+            if use_them {
+                let chosen: Vec<PathBuf> = candidates
+                    .iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(c, _)| c.path.clone())
+                    .collect();
+                for jar in chosen {
+                    if !self.jars.contains(&jar) {
+                        self.jars.push(jar);
+                    }
+                }
+                self.load_textures();
+            }
+            self.first_run = None;
+            self.first_run_done = true;
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let mut textures_changed = false;
+        let mut generate = false;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.heading("Textures");
+                ui.weak("Read from your own Minecraft client jars; nothing is bundled.");
+                let mut remove = None;
+                for (i, jar) in self.jars.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                        ui.label(jar.display().to_string());
+                    });
+                }
+                if let Some(i) = remove {
+                    self.jars.remove(i);
+                    textures_changed = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Add jar…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Minecraft client jar", &["jar"])
+                            .pick_file()
+                        {
+                            if !self.jars.contains(&p) {
+                                self.jars.push(p);
+                                textures_changed = true;
+                            }
+                        }
+                    }
+                    if ui.button("Find Minecraft…").clicked() {
+                        self.first_run = Some(Self::detected_jars());
+                    }
+                });
+
+                ui.separator();
+                ui.heading("Resource packs");
+                ui.weak("Later packs win over earlier ones and over the jars.");
+                let mut action = None;
+                let count = self.packs.len();
+                for (i, pack) in self.packs.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Remove").clicked() {
+                            action = Some((i, 0));
+                        }
+                        if ui
+                            .add_enabled(i > 0, egui::Button::new("Up").small())
+                            .clicked()
+                        {
+                            action = Some((i, 1));
+                        }
+                        if ui
+                            .add_enabled(i + 1 < count, egui::Button::new("Down").small())
+                            .clicked()
+                        {
+                            action = Some((i, 2));
+                        }
+                        ui.label(pack.display().to_string());
+                    });
+                }
+                match action {
+                    Some((i, 0)) => {
+                        self.packs.remove(i);
+                        textures_changed = true;
+                    }
+                    Some((i, 1)) => {
+                        self.packs.swap(i, i - 1);
+                        textures_changed = true;
+                    }
+                    Some((i, _)) => {
+                        self.packs.swap(i, i + 1);
+                        textures_changed = true;
+                    }
+                    None => {}
+                }
+                if ui.button("Add resource pack…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Resource pack", &["zip"])
+                        .pick_file()
+                    {
+                        self.packs.push(p);
+                        textures_changed = true;
+                    }
+                }
+                if let Some(e) = &self.settings_error {
+                    ui.colored_label(Color32::from_rgb(200, 60, 60), e);
+                }
+
+                ui.separator();
+                ui.heading("Color table");
+                let current = self
+                    .project
+                    .grid
+                    .colors
+                    .as_deref()
+                    .map_or("Bundled".to_string(), file_name);
+                ui.label(format!("In use: {current}"));
+                ui.horizontal(|ui| {
+                    let can = !self.jars.is_empty() && !self.building_colors;
+                    if ui
+                        .add_enabled(can, egui::Button::new("Generate from my jars…"))
+                        .on_hover_text("Builds a color table from the jars and packs above")
+                        .clicked()
+                    {
+                        generate = true;
+                    }
+                    if self.building_colors {
+                        ui.spinner();
+                    }
+                });
+            });
+        if textures_changed {
+            self.settings_error = None;
+            self.load_textures();
+        }
+        if generate {
+            if let Some(output) = rfd::FileDialog::new()
+                .add_filter("Color table", &["json"])
+                .set_file_name("colors.json")
+                .save_file()
+            {
+                self.building_colors = true;
+                self.assets_gen = self.worker.submit(Job::BuildColors {
+                    jars: self.jars.clone(),
+                    packs: self.packs.clone(),
+                    output,
+                });
+            }
+        }
+        self.show_settings = open;
     }
 
     // ---- preview --------------------------------------------------------
@@ -386,7 +637,7 @@ impl CanteraApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if ui.button("Open…").clicked() {
+                if ui.button("Open… (Ctrl+O)").clicked() {
                     self.pick_model();
                 }
                 let can_export = self.project.edited.is_some();
@@ -395,6 +646,10 @@ impl CanteraApp {
                     .clicked()
                 {
                     self.export_dialog();
+                }
+                ui.separator();
+                if ui.button("Settings…").clicked() {
+                    self.show_settings = true;
                 }
             });
             ui.menu_button("Edit", |ui| {
@@ -421,10 +676,11 @@ impl CanteraApp {
 
     fn pick_model(&mut self) {
         let mut dialog = rfd::FileDialog::new().add_filter("3D model", &MODEL_EXTENSIONS);
-        if let Some(dir) = self.project.path.as_ref().and_then(|p| p.parent()) {
+        if let Some(dir) = &self.last_dir {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.pick_file() {
+            self.remember_dir(&path);
             self.open(path);
         }
     }
@@ -441,10 +697,11 @@ impl CanteraApp {
             .add_filter("Sponge schematic (WorldEdit)", &["schem"])
             .add_filter("Litematica", &["litematic"])
             .set_file_name(format!("{stem}.schem"));
-        if let Some(dir) = self.project.path.as_ref().and_then(|p| p.parent()) {
+        if let Some(dir) = &self.last_dir {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.save_file() {
+            self.remember_dir(&path);
             if let Err(e) = self.project.export(&path) {
                 self.project.error = error_message(&e);
             }
@@ -814,6 +1071,13 @@ impl CanteraApp {
                         .text(text),
                 );
             }
+            if self.jars.is_empty()
+                && ui
+                    .small_button("Flat colors · Configure textures…")
+                    .clicked()
+            {
+                self.show_settings = true;
+            }
             let n = self.project.warnings.len() + self.project.notices.len();
             if n > 0 && ui.button(format!("{n} warnings")).clicked() {
                 self.show_warnings = !self.show_warnings;
@@ -1079,6 +1343,10 @@ impl CanteraApp {
 }
 
 impl eframe::App for CanteraApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, STORAGE_KEY, &self.settings());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_events(&ctx);
@@ -1105,6 +1373,8 @@ impl eframe::App for CanteraApp {
         self.warnings_window(&ctx);
         self.replace_window(&ctx);
         self.active_picker(&ctx);
+        self.settings_window(&ctx);
+        self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
     }
 }
