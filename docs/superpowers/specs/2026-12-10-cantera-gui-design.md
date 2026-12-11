@@ -1,6 +1,6 @@
 # cantera GUI — Diseño
 
-> Estado: **implementado (tareas 1–17 del plan); falta la aceptación manual de Ian** (`docs/superpowers/plans/2026-12-10-cantera-gui.md`). G9–G18 se decidieron al escribir el plan.
+> Estado: **implementado (tareas 1–17 del plan); aceptación automática hecha; falta cargar el resultado dentro del juego (Ian)** (`docs/superpowers/plans/2026-12-10-cantera-gui.md`). G9–G18 se decidieron al escribir el plan.
 > Fecha: 2026-12-10. Continúa el diseño de la v1 (`2026-12-10-cantera-design.md`), que dejó la GUI "para después reutilizando la misma librería".
 > Origen: la petición de "iniciar la interfaz gráfica" llegó por otra sesión de Claude; Ian la confirmó y respondió las preguntas de diseño de abajo.
 
@@ -233,6 +233,34 @@ Cada hito deja algo utilizable y probado; el plan de implementación seguirá es
 3. **Materiales y sustitución:** Replace, Exclude, Highlight, Copy list, con deshacer.
 4. **Edición bloque a bloque:** picking, herramientas Place/Remove/Paint/Eyedropper, remallado incremental, deshacer/rehacer completo, confirmaciones al cambiar la geometría.
 5. **Ajustes y pulido:** autodetección de `.minecraft`, "Generate from my jars…", atajos, confirmación al cerrar.
+
+## Aceptación GUI
+
+Estado a 2026-12-10: **verificación automática y en la app hecha; la carga dentro de Minecraft queda pendiente de Ian** (no se puede iniciar sesión en el launcher ni jugar sin supervisión; WorldEdit no está instalado, Litematica sí, en el perfil Fabric 1.21.11).
+
+### Verificación automática (hecha)
+
+- `cargo fmt --check`, `clippy --workspace --all-targets -D warnings` y `cargo test --workspace` en verde: core 141 + 11 de integración, CLI 15 (sin tocar: `convert` no cambió), GUI 57.
+- La app real, manejada con clics y teclas por script y comprobada con capturas (pantalla al 150 %), con `local/demo/house.obj`:
+  - vista previa en unos segundos; arrastrar el tamaño (64 → 55) y cambiar la paleta a `wool` reconvierte sin congelar la ventana;
+  - bloque forzado `nope` → franja roja "unknown block: minecraft:nope" y la vista anterior se mantiene;
+  - Replace `chiseled_copper` → `gold_block` y `Ctrl+Z` lo deshace; Highlight tiñe el bloque;
+  - Place/Remove con las teclas 1/2, contorno bajo el cursor; cambiar el tamaño con ediciones pide "Changing the size discards 2 edits";
+  - primer arranque: detecta 3 `.jar` en `%APPDATA%\.minecraft` (incluidos los fusionados de Fabric) y con "Use selected" carga las texturas reales;
+  - `Alt+F4` con ediciones sin exportar pide confirmación.
+- **Exportar lo editado** (la parte comprobable sin el juego): en la GUI se quitan 2 bloques y se pone 1, y se exporta con `Ctrl+E` por el diálogo nativo a `.schem` y `.litematic` (`local/gui-accept/`, no versionado). Un lector NBT **independiente** (Python, sin `fastnbt`) compara con `cantera convert` del mismo modelo y mismos ajustes:
+  - las únicas diferencias son las 3 celdas editadas a mano (2 `cut_sandstone` → aire, 1 aire → `cut_sandstone`); las otras 203 901 celdas son idénticas;
+  - el `.litematic` decodificado es idéntico celda a celda al `.schem` (Version 7, SubVersion 1, TotalBlocks 19 330 = barra de estado);
+  - los recuentos por bloque coinciden con el panel Materials.
+- Rendimiento (riesgo 2): `local/stress/sphere.obj` (4,7 MB) a 256 de lado (256³ ≈ 16,7 M celdas, 271 152 bloques) se convierte y se dibuja en menos de 15 s sin bloquear la ventana; el tope de 12 M caras no se alcanza.
+
+### Aceptación dentro del juego (pendiente, Ian)
+
+| # | Caso | Resultado |
+|---|---|---|
+| 1 | Abrir 2–3 modelos reales (Sketchfab); la vista previa con texturas se parece a lo que luego se ve en el juego | pendiente |
+| 2 | `local/gui-accept/house_edit.litematic` (con ediciones a mano) en Litematica 1.21.11 | pendiente |
+| 3 | `.schem` exportado tras editar, con WorldEdit (`//schem load` + `//paste`) | pendiente (WorldEdit no instalado) |
 
 ## 8. Fuera de alcance
 
