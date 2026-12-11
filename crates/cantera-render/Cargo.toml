@@ -1,0 +1,20 @@
+[package]
+name = "cantera-render"
+description = "Windowless renderer for cantera worlds: greedy meshing, incremental updates, PNG output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cantera-core = { path = "../cantera-core" }
+cantera-world = { path = "../cantera-world" }
+glam = "0.29"
+rayon = "1"
+rustc-hash = "2"
+bytemuck = { version = "1", features = ["derive"] }
+png = "0.18"
+pollster = "1"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"] }
+
+[dev-dependencies]
+tempfile = "3"

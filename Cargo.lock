@@ -726,6 +726,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cantera-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cantera-core",
+ "cantera-world",
+ "glam",
+ "png",
+ "pollster",
+ "rayon",
+ "rustc-hash 2.1.4",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
 name = "cantera-world"
 version = "0.1.0"
 dependencies = [

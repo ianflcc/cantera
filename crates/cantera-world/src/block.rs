@@ -110,6 +110,12 @@ impl BlockId {
         Ok(intern_canonical(&name))
     }
 
+    /// The interned index: small, dense and stable for the whole process,
+    /// handy for per-block lookup tables.
+    pub fn index(self) -> u32 {
+        self.0
+    }
+
     /// The canonical name, e.g. `minecraft:oak_stairs[facing=east]`.
     pub fn name(self) -> Arc<str> {
         interner().read().unwrap().0[self.0 as usize].clone()
