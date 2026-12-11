@@ -4,6 +4,7 @@
 pub mod app;
 pub mod jobs;
 pub mod settings;
+pub mod startup;
 pub mod state;
 #[cfg(test)]
 mod test_support;

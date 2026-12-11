@@ -23,11 +23,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            // Most often: no graphics adapter that wgpu can use.
-            let text = format!(
-                "cantera could not start its 3D preview:\n{e}\n\n\
-                 You can still use the cantera command-line tool."
-            );
+            let text = cantera_gui::startup::error_text(&e);
             eprintln!("{text}");
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
