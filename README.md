@@ -218,6 +218,21 @@ cargo test -p cantera-world --release -- --ignored big_world # 2000×384×2000 a
 cargo run -p cantera-world --example sample_build            # writes local/world-sample.*
 ```
 
+### cantera-py (Python)
+
+`crates/cantera-py` is the `cantera-mc` Python package (`import cantera`), built
+with [maturin](https://www.maturin.rs), not with plain cargo: `cargo build` and
+`cargo run` at the repository root skip it (it is not in `default-members`), so
+they work on a machine with no Python. `cargo test --workspace` and `cargo
+clippy --workspace` include it but only type-check it. To build and test it:
+
+```sh
+python -m venv .venv && .venv/bin/pip install maturin pytest   # Scripts\ on Windows
+VIRTUAL_ENV=$PWD/.venv PATH=$PWD/.venv/bin:$PATH maturin develop -m crates/cantera-py/Cargo.toml
+.venv/bin/python -m pytest crates/cantera-py/tests
+CANTERA_TEST_PYTHON=$PWD/.venv/bin/python cargo test -p cantera-cli --test run   # cantera run
+```
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or

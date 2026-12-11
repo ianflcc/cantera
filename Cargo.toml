@@ -1,6 +1,15 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# Plain `cargo build` / `cargo run` skip cantera-py, the Python extension: it
+# needs a Python (or MSVC/dlltool import library) to link, and maturin builds
+# it. `--workspace` (CI) and `-p cantera-py` still include it.
+default-members = [
+    "crates/cantera-cli",
+    "crates/cantera-core",
+    "crates/cantera-gui",
+    "crates/cantera-world",
+]
 
 [workspace.package]
 version = "0.1.0"

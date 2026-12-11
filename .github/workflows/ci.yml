@@ -45,7 +45,9 @@ jobs:
           $bin/python -m pip install maturin pytest
           VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/$bin:$PATH" maturin develop --release -m crates/cantera-py/Cargo.toml
           $bin/python -m pytest crates/cantera-py/tests -q
-          echo "CANTERA_TEST_PYTHON=$PWD/$bin/python" >> "$GITHUB_ENV"
+          # The interpreter's own (native) path: on Windows "$PWD/..." is a
+          # POSIX-style /d/a/... path that cargo's tests cannot start.
+          echo "CANTERA_TEST_PYTHON=$($bin/python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
       - name: cantera run (needs the Python package built above)
         run: cargo test -p cantera-cli --test run
       - name: Python call overhead (reported, not asserted)
