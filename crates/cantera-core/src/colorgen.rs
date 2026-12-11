@@ -10,7 +10,7 @@ use glam::Vec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-const DENYLIST: &str = include_str!("../../../data/denylist.txt");
+const DENYLIST: &str = include_str!("../data/denylist.txt");
 
 /// Mean linear color of a texture's first frame (animated textures are
 /// vertical strips of squares); `None` when any pixel is not fully opaque.

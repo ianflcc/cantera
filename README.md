@@ -160,7 +160,7 @@ The app needs a GPU supported by wgpu (Vulkan, Metal, DirectX 12 or OpenGL).
 
 ## Regenerating the color table
 
-The colors cantera knows (`data/blocks.json`) were measured from the textures of
+The colors cantera knows (`crates/cantera-core/data/blocks.json`) were measured from the textures of
 the Minecraft client. Only block ids and numbers are stored; no Mojang files are
 included in this repository. To rebuild the table, or to include a resource pack,
 point cantera at your own game files:
@@ -206,10 +206,10 @@ empty space costs nothing and a solid section costs a few bytes. Shapes
 (`Cuboid`, `Ellipsoid`, `Cylinder`, `Prism`) are filled, replaced or cleared in
 parallel with a block or a seeded weighted `mix`, and `World::save` streams
 the result to `.schem` or `.litematic` without building the dense array.
-Block names are checked against `data/block_states.json`, regenerated with:
+Block names are checked against `crates/cantera-core/data/block_states.json`, regenerated with:
 
 ```sh
-cantera blocks build --jar 1.20.jar --jar 1.21.11.jar --jar 26.2.jar -o data/block_states.json
+cantera blocks build --jar 1.20.jar --jar 1.21.11.jar --jar 26.2.jar -o crates/cantera-core/data/block_states.json
 ```
 
 ```sh

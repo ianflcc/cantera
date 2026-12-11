@@ -12,7 +12,7 @@ const fn v(name: &'static str, data_version: i32) -> McVersion {
 }
 
 /// Ascending by `data_version`. A new Minecraft release is one new line here
-/// plus a regenerated `data/blocks.json`.
+/// plus a regenerated `crates/cantera-core/data/blocks.json`.
 pub const VERSIONS: &[McVersion] = &[
     v("1.20", 3463),
     v("1.20.1", 3465),

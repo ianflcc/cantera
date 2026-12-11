@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-const BUNDLED_TABLE: &str = include_str!("../../../data/blocks.json");
-const WOOL: &str = include_str!("../../../data/palettes/wool.txt");
-const CONCRETE: &str = include_str!("../../../data/palettes/concrete.txt");
-const TERRACOTTA: &str = include_str!("../../../data/palettes/terracotta.txt");
-const SURVIVAL_EXCLUDE: &str = include_str!("../../../data/palettes/survival-exclude.txt");
+const BUNDLED_TABLE: &str = include_str!("../data/blocks.json");
+const WOOL: &str = include_str!("../data/palettes/wool.txt");
+const CONCRETE: &str = include_str!("../data/palettes/concrete.txt");
+const TERRACOTTA: &str = include_str!("../data/palettes/terracotta.txt");
+const SURVIVAL_EXCLUDE: &str = include_str!("../data/palettes/survival-exclude.txt");
 
 /// Built-in palette names accepted by `--palette`.
 pub const PRESETS: &[&str] = &["all", "survival", "wool", "concrete", "terracotta"];

@@ -1,6 +1,6 @@
 //! Every block of the game and the values each state property takes, read
 //! from the blockstate files of client jars. Builds use it to validate the
-//! block names they are given (`data/block_states.json`).
+//! block names they are given (`crates/cantera-core/data/block_states.json`).
 
 use crate::assets::{err, open_zip, read_version, Layers, BLOCKSTATES};
 use crate::blockstate::base_id;
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-const BUNDLED: &str = include_str!("../../../data/block_states.json");
+const BUNDLED: &str = include_str!("../data/block_states.json");
 /// Blocks with no blockstate file in some jars; always registered.
 const AIR: [&str; 3] = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
 
