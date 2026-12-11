@@ -32,3 +32,9 @@
 
 1. Para que la use alguien que no programa: punto 1.1 (versión por defecto), 1.3 (sin bloqueos) y la CI; después, instaladores, porque sin ellos solo pueden usarla quienes tienen Rust instalado.
 2. La función nueva con más impacto: **guardar el proyecto**. Hoy, cerrar sin exportar pierde las ediciones.
+
+## Estado (2026-12-10, sesión en curso)
+
+Hecho: 1.1 (versión por defecto = la del primer `.jar`; la detección pone primero el `.jar` del último perfil jugado), 1.2 (ajustes guardados al cambiar), 1.4 (atlas con mipmaps), 1.5 (contorno de Place en la celda nueva), 1.6 (texturas de bloques nuevos de la tabla o la rejilla; las tablas de colores tienen su propio carril), 1.7 (buscador en Materials). De 1.3, solo la parte del núcleo: instantáneas baratas de `EditedGrid` (superposición copy-on-write), Replace rápido, `push_applied`, guardar/restaurar la superposición.
+
+Falta: 1.3 en la GUI (trabajos de edición y exportación en segundo plano, remallado asíncrono por chunk, caché de recuentos), toda la sección 2 (CI, error sin GPU, traducción) y la sección 3 salvo la web.
