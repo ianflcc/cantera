@@ -98,6 +98,12 @@ impl Section {
                 let v = match palette.iter().position(|&p| p == b) {
                     Some(v) => v,
                     None => {
+                        // Stale entries pile up when one cell is rewritten
+                        // with many different blocks; 16 bits hold 65536.
+                        if palette.len() >= 1 << 16 {
+                            self.compact();
+                            return self.set(i, b);
+                        }
                         palette.push(b);
                         let want = bits_for(palette.len());
                         if want != *bits {
@@ -360,6 +366,19 @@ mod tests {
         let mut counts = p.counts();
         counts.sort();
         assert_eq!(counts, vec![(b(3), 2), (b(4), VOLUME as u32 - 2)]);
+    }
+
+    #[test]
+    fn rewriting_a_cell_with_many_blocks_keeps_the_indices_valid() {
+        let mut s = Section::Uniform(b(0));
+        s.set(1, b(5));
+        for n in 1..=70_000u32 {
+            s.set(0, b(100 + n));
+        }
+        assert_eq!(s.get(0), b(70_100));
+        assert_eq!(s.get(1), b(5));
+        assert_eq!(s.get(2), b(0));
+        assert_eq!(s.counts().iter().map(|c| c.1).sum::<u32>(), VOLUME as u32);
     }
 
     #[test]

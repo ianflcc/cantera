@@ -626,3 +626,23 @@ def test_save_errors_say_what_to_do(tmp_path):
     with pytest.raises(c.EmptyWorldError, match=r"World\.save\(.*\).*no blocks.*region"):
         w.save(tmp_path / "x.schem", region=((50, 50, 50), (60, 60, 60)))
     assert list(tmp_path.iterdir()) == []
+
+
+def test_replace_over_a_far_flung_build_does_not_hit_the_section_limit():
+    w = c.World()
+    for p in [(-LIMIT + 5, 0, 0), (LIMIT - 5, 7, -LIMIT + 5), (3, 3, 3)]:
+        w.set(p, "stone")
+    w.replace("stone", "glass")
+    assert w.count("glass") == 3 and w.count("stone") == 0
+    with pytest.raises(ValueError, match="limit"):
+        w.replace("air", "glass")  # air really does span everything
+
+
+def test_one_cell_rewritten_with_many_block_states_stays_correct():
+    w = c.World()
+    w.set((1, 0, 0), "dirt")
+    for i in range(70000):
+        w.set((0, 0, 0), c.Block("stone", tag=i))
+    assert w.get((1, 0, 0)).name == "minecraft:dirt"
+    assert w.get((0, 0, 0)).properties == {"tag": "69999"}
+    assert len(w) == 2

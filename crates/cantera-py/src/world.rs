@@ -328,13 +328,24 @@ impl PyWorld {
         let old = to_block(old, "World.replace(old)")?;
         let new = to_pattern(new, "World.replace(new)")?;
         let shape = match shape.filter(|s| !s.is_none()) {
-            Some(s) => to_shape(s, "shape").map_err(|e| with_call(py, CALL, "shape", e))?,
+            Some(s) => {
+                let shape = to_shape(s, "shape").map_err(|e| with_call(py, CALL, "shape", e))?;
+                too_big(&shape, CALL)?;
+                shape
+            }
+            // The whole build: replacing a block that is not air only visits
+            // the sections that exist, however far apart they are.
             None => match self.inner.bounds() {
-                Some(b) => AnyShape::Box(Cuboid(b)),
+                Some(b) => {
+                    let shape = AnyShape::Box(Cuboid(b));
+                    if old.is_air() {
+                        too_big(&shape, CALL)?;
+                    }
+                    shape
+                }
                 None => return Ok(()),
             },
         };
-        too_big(&shape, CALL)?;
         py.detach(|| self.inner.replace(&shape, old, &new));
         Ok(())
     }

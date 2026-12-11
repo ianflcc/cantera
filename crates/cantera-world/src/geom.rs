@@ -59,6 +59,14 @@ impl IBox {
         })
     }
 
+    /// How many sections [`IBox::sections`] yields (saturating).
+    pub(crate) fn section_span(&self) -> u64 {
+        let n = (section_key(self.max).as_i64vec3() - section_key(self.min).as_i64vec3()
+            + glam::I64Vec3::ONE)
+            .as_u64vec3();
+        n.x.saturating_mul(n.y).saturating_mul(n.z)
+    }
+
     /// The blocks of the section with key `key`.
     pub(crate) fn of_section(key: IVec3) -> IBox {
         let min = key * SIDE;

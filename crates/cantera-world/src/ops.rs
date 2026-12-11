@@ -88,7 +88,21 @@ impl World {
     /// Inside `shape`, every `from` block becomes `to`.
     pub fn replace(&mut self, shape: &dyn Shape, from: BlockId, to: &Pattern) {
         let bounds = shape.bounds();
-        self.update_sections(bounds.sections(), |key, section| {
+        // Only air can be `from` in a section that does not exist; any other
+        // block is only in the sections that do, so a shape much bigger than
+        // the build (a far-flung build, `replace` over its whole bounds)
+        // does not walk the sections between.
+        let keys: Vec<IVec3> =
+            if from.is_air() || bounds.section_span() <= self.sections.len() as u64 {
+                bounds.sections().collect()
+            } else {
+                self.sections
+                    .keys()
+                    .copied()
+                    .filter(|&k| IBox::of_section(k).intersect(&bounds).is_some())
+                    .collect()
+            };
+        self.update_sections(keys, |key, section| {
             let has_from = match section {
                 Section::Uniform(b) => *b == from,
                 Section::Paletted { palette, .. } => palette.contains(&from),
@@ -479,6 +493,28 @@ mod tests {
             w.clear(&*shape);
             assert_eq!(w.bounds(), None, "round {round}");
         }
+    }
+
+    #[test]
+    fn replace_over_a_far_flung_build_visits_only_its_sections() {
+        let (s, g) = (block("stone"), block("glass"));
+        let mut w = World::new();
+        let far = 400_000_000;
+        for p in [
+            IVec3::new(-far, 0, 0),
+            IVec3::new(far, 5, -far),
+            IVec3::new(3, 3, 3),
+        ] {
+            w.set(p, s);
+        }
+        let everything = Cuboid(w.bounds().unwrap());
+        w.replace(&everything, s, &Pattern::Block(g));
+        assert_eq!(w.counts(), vec![(g, 3)]);
+        assert_eq!(w.section_count(), 3);
+        // Air as `from` still reaches the sections that do not exist.
+        let small = Cuboid(IBox::new(IVec3::splat(100), IVec3::splat(103)));
+        w.replace(&small, BlockId::AIR, &Pattern::Block(s));
+        assert_eq!(w.get(IVec3::splat(101)), s);
     }
 
     #[test]
