@@ -52,6 +52,10 @@ impl World {
         Arc::make_mut(section).set(local(p), b);
     }
 
+    pub(crate) fn mark_dirty(&mut self, key: IVec3) {
+        self.dirty.insert(key);
+    }
+
     /// Sets many cells at once, in parallel over sections. When a cell
     /// appears twice, the later entry wins.
     pub fn set_many(&mut self, cells: &[(IVec3, BlockId)]) {

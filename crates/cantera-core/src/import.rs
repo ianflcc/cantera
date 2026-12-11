@@ -38,17 +38,17 @@ pub fn read_file(path: &Path) -> Result<Imported> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    if !matches!(ext.as_str(), "schem" | "litematic") {
+    if !matches!(ext.as_str(), "schem" | "litematic" | "nbt") {
         return Err(CanteraError::UnsupportedFormat(ext));
     }
     let mut raw = Vec::new();
     MultiGzDecoder::new(std::fs::File::open(path)?)
         .read_to_end(&mut raw)
         .map_err(|_| bad("not a gzipped NBT file"))?;
-    if ext == "schem" {
-        read_schem(&raw)
-    } else {
-        read_litematic(&raw)
+    match ext.as_str() {
+        "schem" => read_schem(&raw),
+        "nbt" => read_structure(&raw),
+        _ => read_litematic(&raw),
     }
 }
 
@@ -210,6 +210,85 @@ fn read_schem(raw: &[u8]) -> Result<Imported> {
         },
         data_version: sponge.data_version,
         block_entities: sponge.block_entities,
+    })
+}
+
+// ---- Vanilla structure (.nbt) --------------------------------------------
+
+#[derive(Deserialize)]
+struct StructureFile {
+    size: Vec<i32>,
+    palette: Vec<StructureState>,
+    blocks: Vec<StructureBlock>,
+    #[serde(rename = "DataVersion")]
+    data_version: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct StructureState {
+    #[serde(rename = "Name")]
+    name: String,
+    #[serde(rename = "Properties", default)]
+    properties: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct StructureBlock {
+    pos: Vec<i32>,
+    state: i32,
+}
+
+/// The structure files the game itself uses (`structure_block` saves,
+/// vanilla villages, ...). Structure voids and jigsaw/structure blocks read
+/// as air.
+fn read_structure(raw: &[u8]) -> Result<Imported> {
+    let f: StructureFile = fastnbt::from_bytes(raw).map_err(|e| bad(e.to_string()))?;
+    let [x, y, z] = f.size[..] else {
+        return Err(bad("size must have three numbers"));
+    };
+    if x < 1 || y < 1 || z < 1 {
+        return Err(bad(format!("size {x}x{y}x{z} is not valid")));
+    }
+    let size = UVec3::new(x as u32, y as u32, z as u32);
+    check_size(size)?;
+    let mut palette = Palette::new();
+    let mut mapped = Vec::with_capacity(f.palette.len());
+    for st in &f.palette {
+        let skip = matches!(
+            st.name.as_str(),
+            "minecraft:structure_void" | "minecraft:jigsaw" | "minecraft:structure_block"
+        );
+        let id = if skip {
+            AIR.to_string()
+        } else {
+            join(&st.name, &st.properties)
+        };
+        mapped.push(palette.id(&id)?);
+    }
+    let mut cells = vec![0u16; cells_of(size)];
+    for b in &f.blocks {
+        let [px, py, pz] = b.pos[..] else {
+            return Err(bad("a block position must have three numbers"));
+        };
+        if px < 0 || py < 0 || pz < 0 || px >= x || py >= y || pz >= z {
+            return Err(bad(format!("block at {px},{py},{pz} is outside the size")));
+        }
+        let cell = usize::try_from(b.state)
+            .ok()
+            .and_then(|i| mapped.get(i))
+            .ok_or_else(|| bad(format!("block uses unknown palette entry {}", b.state)))?;
+        let i = px as usize + pz as usize * x as usize + py as usize * (x * z) as usize;
+        cells[i] = *cell;
+    }
+    Ok(Imported {
+        grid: BlockGrid {
+            size,
+            palette: palette.ids,
+            cells,
+        },
+        data_version: f.data_version,
+        // The file lists every block, not block entities: nothing is known.
+        block_entities: 0,
     })
 }
 
@@ -479,12 +558,67 @@ mod tests {
     }
 
     #[test]
+    fn vanilla_structure_nbt_is_read() {
+        use fastnbt::nbt;
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let root = nbt!({
+            "DataVersion": 3700,
+            "size": [2, 2, 1],
+            "palette": [
+                {"Name": "minecraft:stone"},
+                {"Name": "minecraft:oak_stairs", "Properties": {"facing": "east", "half": "bottom"}},
+                {"Name": "minecraft:structure_void"}
+            ],
+            "blocks": [
+                {"pos": [0, 0, 0], "state": 0},
+                {"pos": [1, 0, 0], "state": 1},
+                {"pos": [0, 1, 0], "state": 2}
+            ]
+        });
+        let bytes = fastnbt::to_bytes(&root).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.nbt");
+        let mut enc = GzEncoder::new(
+            std::fs::File::create(&path).unwrap(),
+            Compression::default(),
+        );
+        enc.write_all(&bytes).unwrap();
+        enc.finish().unwrap();
+        let got = read_file(&path).unwrap();
+        assert_eq!(got.grid.size, UVec3::new(2, 2, 1));
+        assert_eq!(got.data_version, Some(3700));
+        assert_eq!(got.grid.total_blocks(), 2);
+        let at = |x, y, z| {
+            got.grid.palette[got.grid.cells[got.grid.index(UVec3::new(x, y, z))] as usize].clone()
+        };
+        assert_eq!(at(0, 0, 0), "minecraft:stone");
+        assert_eq!(at(1, 0, 0), "minecraft:oak_stairs[facing=east,half=bottom]");
+        assert_eq!(at(0, 1, 0), "minecraft:air");
+        assert_eq!(at(1, 1, 0), "minecraft:air");
+        // A block outside the size is an error, not a panic.
+        let bad_root = nbt!({
+            "size": [1, 1, 1],
+            "palette": [{"Name": "minecraft:stone"}],
+            "blocks": [{"pos": [3, 0, 0], "state": 0}]
+        });
+        let mut enc = GzEncoder::new(
+            std::fs::File::create(&path).unwrap(),
+            Compression::default(),
+        );
+        enc.write_all(&fastnbt::to_bytes(&bad_root).unwrap())
+            .unwrap();
+        enc.finish().unwrap();
+        assert!(read_file(&path).is_err());
+    }
+
+    #[test]
     fn garbage_is_a_parse_error_not_a_panic() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.schem");
         std::fs::write(&path, b"nope").unwrap();
         assert!(matches!(read_file(&path), Err(CanteraError::Parse { .. })));
-        let other = dir.path().join("x.nbt");
+        let other = dir.path().join("x.txt");
         std::fs::write(&other, b"nope").unwrap();
         assert!(matches!(
             read_file(&other),

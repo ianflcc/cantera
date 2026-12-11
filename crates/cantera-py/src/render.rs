@@ -121,9 +121,11 @@ fn side(name: &str) -> PyResult<Side> {
         "south" | "s" => Side::South,
         "east" | "e" => Side::East,
         "west" | "w" => Side::West,
-        _ => return Err(PyValueError::new_err(format!(
+        _ => {
+            return Err(PyValueError::new_err(format!(
             "World.render(side): expected \"north\", \"south\", \"east\" or \"west\", got {name:?}"
-        ))),
+        )))
+        }
     })
 }
 
