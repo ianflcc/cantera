@@ -1,6 +1,6 @@
 # cantera GUI — Diseño
 
-> Estado: **plan escrito, sin código** (`docs/superpowers/plans/2026-12-10-cantera-gui.md`). G9–G18 se decidieron al escribir el plan.
+> Estado: **plan escrito; en implementación** (`docs/superpowers/plans/2026-12-10-cantera-gui.md`). G9–G18 se decidieron al escribir el plan.
 > Fecha: 2026-12-10. Continúa el diseño de la v1 (`2026-12-10-cantera-design.md`), que dejó la GUI "para después reutilizando la misma librería".
 > Origen: la petición de "iniciar la interfaz gráfica" llegó por otra sesión de Claude; Ian la confirmó y respondió las preguntas de diseño de abajo.
 
@@ -44,6 +44,7 @@ Público: constructores de Minecraft que no usan terminal (el mismo de la v1).
 | G16 | Textos compartidos CLI/GUI | `impl Display for Warning` (los textos actuales de la CLI, idénticos) y `format_count` pasan a `cantera-core::report` | Copiarlos en la GUI | Un solo texto por aviso; los tests de la CLI prueban que no cambia |
 | G17 | Sombreado y resaltado | Factor por cara: +Y 1.0, −Y 0.5, ±X 0.8, ±Z 0.6; resaltar un bloque = uniforme `highlight` que mezcla 50 % con amarillo; el contorno de la celda bajo el cursor se dibuja con el `Painter` de egui | Iluminación por normal con luz direccional; contorno en el shader | Parecido al juego, sin texturas de normales ni más pases |
 | G18 | Packs de alta resolución | Casilla del atlas = ancho de textura más común; se divide entre 2 hasta que el atlas quepa en 8192 px | Casilla fija de 16 | Respeta packs de 32/64 px cuando caben y nunca supera el límite de textura de wgpu (riesgo 3) |
+| G19 | Versiones y API de la GUI (hito 0) | `eframe` 0.38 (`wgpu`, `persistence`, sin `glow`), usando `eframe::egui_wgpu`/`eframe::wgpu` re-exportados en vez de depender de `egui-wgpu` aparte; `rfd` 0.18 (Linux por `xdg-portal`, sin GTK). En 0.38 `App::ui(&mut Ui, ..)` sustituye a `update(ctx)` y los paneles reciben `&mut Ui`. Compila y abre la ventana con `stable-x86_64-pc-windows-gnu` (comprobado con captura) | MSVC; `egui-wgpu` como dependencia propia | El riesgo 1 queda descartado; una sola versión de wgpu evita desajustes. Los ajustes se guardan con el almacenamiento de eframe (RON, no JSON) |
 
 ## 1. Arquitectura
 

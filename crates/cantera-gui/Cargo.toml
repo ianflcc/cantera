@@ -1,0 +1,22 @@
+[package]
+name = "cantera-gui"
+description = "Desktop app to preview, edit and export Minecraft builds from 3D models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cantera-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "persistence",
+    "wayland",
+    "wgpu",
+    "x11",
+] }
