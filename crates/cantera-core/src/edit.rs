@@ -1,6 +1,7 @@
 //! Hand edits on top of an immutable base grid, with undo/redo. Edits are
 //! stored by position and block name, so a recomputed base (another palette)
-//! keeps them.
+//! keeps them. Cloning an [`EditedGrid`] is cheap (the overlay is shared
+//! until one copy changes), so background work can take a snapshot.
 
 use crate::grid::BlockGrid;
 use glam::UVec3;
@@ -54,7 +55,7 @@ pub struct EditedGrid {
     base_map: Vec<BlockRef>,
     /// Cells per name ref in the base.
     base_counts: Vec<u64>,
-    overlay: HashMap<UVec3, BlockRef>,
+    overlay: Arc<HashMap<UVec3, BlockRef>>,
 }
 
 impl EditedGrid {
@@ -65,7 +66,7 @@ impl EditedGrid {
             index: HashMap::from([(AIR.to_string(), 0)]),
             base_map: Vec::new(),
             base_counts: Vec::new(),
-            overlay: HashMap::new(),
+            overlay: Arc::new(HashMap::new()),
         };
         g.set_base(base);
         g
@@ -137,43 +138,100 @@ impl EditedGrid {
         Edit { kind, changes }
     }
 
-    /// Every cell currently showing `from` becomes `to`.
+    /// Position of a base cell index (inverse of [`BlockGrid::index`]).
+    fn position(&self, i: usize) -> UVec3 {
+        let s = self.base.size;
+        let (w, l) = (s.x as usize, s.z as usize);
+        UVec3::new((i % w) as u32, (i / (w * l)) as u32, ((i / w) % l) as u32)
+    }
+
+    /// Every cell currently showing `from` becomes `to`. One pass over the
+    /// base plus one over the overlay, so it stays fast on huge grids.
     pub fn plan_replace(&mut self, from: &str, to: &str) -> Edit {
         let to_ref = self.intern(to);
         let kind = EditKind::Replace {
             from: from.to_string(),
             to: to.to_string(),
         };
-        let Some(&from_ref) = self.index.get(from) else {
-            return Edit {
-                kind,
-                changes: Vec::new(),
-            };
+        let from_ref = match self.index.get(from) {
+            Some(&r) if r != to_ref => r,
+            _ => {
+                return Edit {
+                    kind,
+                    changes: Vec::new(),
+                }
+            }
         };
-        let size = self.size();
-        let cells: Vec<(UVec3, BlockRef)> = (0..size.y)
-            .flat_map(|y| {
-                (0..size.z).flat_map(move |z| (0..size.x).map(move |x| UVec3::new(x, y, z)))
+        let mut changes: Vec<CellChange> = self
+            .base
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, &c)| self.base_map[c as usize] == from_ref)
+            .map(|(i, _)| self.position(i))
+            .filter(|p| !self.overlay.contains_key(p))
+            .map(|pos| CellChange {
+                pos,
+                before: None,
+                after: to_ref,
             })
-            .filter(|&p| self.cell(p) == from_ref)
-            .map(|p| (p, to_ref))
             .collect();
-        self.plan_set(kind, &cells)
+        changes.extend(
+            self.overlay
+                .iter()
+                .filter(|(_, &r)| r == from_ref)
+                .map(|(&pos, &r)| CellChange {
+                    pos,
+                    before: Some(r),
+                    after: to_ref,
+                }),
+        );
+        Edit { kind, changes }
     }
 
     pub fn apply(&mut self, e: &Edit) {
+        let overlay = Arc::make_mut(&mut self.overlay);
         for c in &e.changes {
-            self.overlay.insert(c.pos, c.after);
+            overlay.insert(c.pos, c.after);
         }
     }
 
     pub fn revert(&mut self, e: &Edit) {
+        let overlay = Arc::make_mut(&mut self.overlay);
         for c in e.changes.iter().rev() {
             match c.before {
-                Some(r) => self.overlay.insert(c.pos, r),
-                None => self.overlay.remove(&c.pos),
+                Some(r) => overlay.insert(c.pos, r),
+                None => overlay.remove(&c.pos),
             };
         }
+    }
+
+    /// The edited cells and their blocks, by name (for saving a project).
+    pub fn overlay_cells(&self) -> Vec<(UVec3, &str)> {
+        let mut out: Vec<(UVec3, &str)> = self
+            .overlay
+            .iter()
+            .map(|(&p, &r)| (p, self.names[r as usize].as_str()))
+            .collect();
+        out.sort_by_key(|(p, _)| (p.y, p.z, p.x));
+        out
+    }
+
+    /// Sets cells directly, outside the undo history (loading a project).
+    /// Out-of-bounds cells are skipped; returns how many were set.
+    pub fn restore_overlay<'a>(
+        &mut self,
+        cells: impl IntoIterator<Item = (UVec3, &'a str)>,
+    ) -> usize {
+        let mut n = 0;
+        for (pos, id) in cells {
+            if self.contains(pos) {
+                let r = self.intern(id);
+                Arc::make_mut(&mut self.overlay).insert(pos, r);
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Swaps the base for one of the same size, keeping every edit. Returns
@@ -201,7 +259,7 @@ impl EditedGrid {
     fn ref_counts(&self) -> Vec<u64> {
         let mut n = self.base_counts.clone();
         n.resize(self.names.len(), 0);
-        for (&pos, &after) in &self.overlay {
+        for (&pos, &after) in self.overlay.iter() {
             let under = self.base_map[self.base.cells[self.base.index(pos)] as usize];
             n[under as usize] -= 1;
             n[after as usize] += 1;
@@ -241,7 +299,7 @@ impl EditedGrid {
             .iter()
             .map(|&c| remap[self.base_map[c as usize] as usize])
             .collect();
-        for (&pos, &r) in &self.overlay {
+        for (&pos, &r) in self.overlay.iter() {
             cells[self.base.index(pos)] = remap[r as usize];
         }
         BlockGrid {
@@ -280,6 +338,15 @@ impl EditStack {
             return false;
         }
         grid.apply(&e);
+        self.push_applied(e)
+    }
+
+    /// Records an edit that is already applied (it was applied to a copy of
+    /// the grid in the background). Same result as [`EditStack::push`].
+    pub fn push_applied(&mut self, e: Edit) -> bool {
+        if e.changes.is_empty() {
+            return false;
+        }
         for old in self.undone.drain(..) {
             self.bytes -= old.bytes();
         }
@@ -426,6 +493,100 @@ mod tests {
             g.counts(),
             vec![(DIRT.to_string(), 8), (OAK.to_string(), 8)]
         );
+    }
+
+    #[test]
+    fn replace_sees_edits_and_matches_plan_set() {
+        let mut g = EditedGrid::new(Arc::new(sample_grid()));
+        let dirt = g.intern(DIRT);
+        let stone = g.intern(STONE);
+        // One stone cell painted dirt, one air cell painted stone.
+        let air_cell = UVec3::ZERO;
+        let stone_cell = all_cells(g.size()).find(|&p| g.cell(p) == stone).unwrap();
+        let e = g.plan_set(EditKind::Paint, &[(stone_cell, dirt), (air_cell, stone)]);
+        g.apply(&e);
+        let e = g.plan_replace(STONE, OAK);
+        let oak = g.intern(OAK);
+        let mut got: Vec<UVec3> = e.changes.iter().map(|c| c.pos).collect();
+        got.sort_by_key(|p| (p.y, p.z, p.x));
+        let mut want: Vec<UVec3> = all_cells(g.size())
+            .filter(|&p| g.cell(p) == stone)
+            .collect();
+        want.sort_by_key(|p| (p.y, p.z, p.x));
+        assert_eq!(got, want);
+        assert!(got.contains(&air_cell) && !got.contains(&stone_cell));
+        let painted = e.changes.iter().find(|c| c.pos == air_cell).unwrap();
+        assert_eq!(painted.before, Some(stone), "keeps the overlay value");
+        let mut stack = EditStack::new(EditStack::DEFAULT_LIMIT);
+        let before = g.materialize();
+        stack.push(&mut g, e);
+        assert!(all_cells(g.size()).all(|p| g.cell(p) != stone));
+        assert!(all_cells(g.size()).any(|p| g.cell(p) == oak));
+        stack.undo(&mut g);
+        assert_eq!(g.materialize(), before);
+        assert!(g.plan_replace(OAK, OAK).changes.is_empty());
+        assert!(g.plan_replace("minecraft:nope", OAK).changes.is_empty());
+    }
+
+    #[test]
+    fn clones_are_independent_snapshots() {
+        let mut g = EditedGrid::new(stone3());
+        let snapshot = g.clone();
+        let e = g.plan_set(EditKind::Remove, &[(UVec3::ZERO, 0)]);
+        g.apply(&e);
+        assert_eq!(g.cell(UVec3::ZERO), 0);
+        assert_eq!(name(&snapshot, UVec3::ZERO), STONE);
+    }
+
+    #[test]
+    fn push_applied_records_without_applying() {
+        let mut g = EditedGrid::new(stone3());
+        let mut copy = g.clone();
+        let e = copy.plan_set(EditKind::Remove, &[(UVec3::ZERO, 0)]);
+        copy.apply(&e);
+        let mut stack = EditStack::new(EditStack::DEFAULT_LIMIT);
+        stack.push_applied(e);
+        assert_eq!(
+            name(&g, UVec3::ZERO),
+            STONE,
+            "the stack does not touch grids"
+        );
+        assert!(stack.undo(&mut copy));
+        assert_eq!(name(&copy, UVec3::ZERO), STONE);
+        assert!(stack.redo(&mut g));
+        assert_eq!(g.cell(UVec3::ZERO), 0);
+    }
+
+    #[test]
+    fn overlay_cells_roundtrip_through_restore() {
+        let mut g = EditedGrid::new(Arc::new(sample_grid()));
+        let dirt = g.intern(DIRT);
+        let e = g.plan_set(
+            EditKind::Paint,
+            &[(UVec3::new(1, 2, 3), dirt), (UVec3::X, 0)],
+        );
+        g.apply(&e);
+        let saved: Vec<(UVec3, String)> = g
+            .overlay_cells()
+            .into_iter()
+            .map(|(p, id)| (p, id.to_string()))
+            .collect();
+        assert_eq!(
+            saved,
+            [
+                (UVec3::X, "minecraft:air".to_string()),
+                (UVec3::new(1, 2, 3), DIRT.to_string())
+            ]
+        );
+        let mut fresh = EditedGrid::new(Arc::new(sample_grid()));
+        let n = fresh.restore_overlay(
+            saved
+                .iter()
+                .map(|(p, id)| (*p, id.as_str()))
+                .chain([(UVec3::splat(9), STONE)]),
+        );
+        assert_eq!(n, 2, "out of bounds is skipped");
+        assert_eq!(fresh.materialize(), g.materialize());
     }
 
     #[test]
