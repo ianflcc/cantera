@@ -3,9 +3,11 @@
 //! without ever building the dense block array.
 
 mod block;
+mod check;
 mod export;
 mod geom;
 mod grid;
+mod inspect;
 mod nbt;
 mod noise;
 mod ops;
@@ -20,6 +22,7 @@ mod world;
 
 pub use block::BlockId;
 pub use cantera_core::{CanteraError, Result};
+pub use check::{CheckOptions, CheckReport, Issue, IssueKind};
 pub use export::{write_litematic, write_schem, SaveSummary};
 pub use geom::IBox;
 pub use glam::{DVec3, IVec2, IVec3, UVec3};

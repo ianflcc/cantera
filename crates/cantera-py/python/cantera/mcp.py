@@ -1,0 +1,241 @@
+"""A Model Context Protocol server for agents that cannot run Python themselves.
+
+    python -m cantera.mcp            # speaks MCP over stdin/stdout
+
+Add it to an MCP client (Claude Code, Claude Desktop...) as a stdio server
+with command `python` and args `-m cantera.mcp`. It keeps one `World` between
+calls and gives the agent the same loop as the library: `build` (run Python
+that edits the world `w`), `render` (a picture), `check`, `describe`, `save`.
+
+`build` runs the code it is given in this process, exactly like a Python
+prompt would: only connect it to agents you would let run Python.
+"""
+
+import base64
+import contextlib
+import io
+import json
+import sys
+import traceback
+
+import cantera as c
+
+PROTOCOL = "2024-11-05"
+
+_REGION = {
+    "type": "array",
+    "description": "Two opposite corners [[x1, y1, z1], [x2, y2, z2]], both included. Default: the whole build.",
+    "items": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
+    "minItems": 2,
+    "maxItems": 2,
+}
+
+TOOLS = [
+    {
+        "name": "build",
+        "description": (
+            "Run Python that builds in the world `w` (a cantera.World; `c` is the cantera module, "
+            "`np` is numpy when installed). Variables stay between calls. Prefer whole-shape calls "
+            "(w.box, w.sphere, w.fill, w.terrain, w.paste_many) over loops over blocks. Returns what "
+            "the code printed, any error with its traceback, and a one-line summary of the world. "
+            "Call `guide` first if you have not read it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "Python source to run."},
+                "reset": {"type": "boolean", "description": "Start from an empty world and clean variables first."},
+            },
+            "required": ["code"],
+        },
+    },
+    {
+        "name": "render",
+        "description": (
+            "A picture of the build. view: iso (default), top, side, slice (needs y) or free. "
+            "Each block is a flat-coloured cube: it shows shape and layout, not stair direction."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "view": {"type": "string", "enum": ["iso", "top", "side", "slice", "free"]},
+                "angle": {"type": "string", "description": "For iso: ne, se, sw or nw."},
+                "side": {"type": "string", "description": "For side: north, south, east or west."},
+                "y": {"type": "integer", "description": "For slice: the height of the layer."},
+                "region": _REGION,
+                "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+                "grid": {"type": "boolean", "description": "Draw block coordinates."},
+            },
+        },
+    },
+    {
+        "name": "check",
+        "description": (
+            "Find what breaks in the game with exact coordinates: unsupported torches/plants/ladders, "
+            "broken doors/beds/tall plants, water or lava that can flow out, floating structures, "
+            "blocks too new for the version. Fix every issue, then check again."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "region": _REGION,
+                "floating": {"type": "boolean", "description": "Look for floating groups (default true)."},
+                "limit": {"type": "integer", "description": "Most issues listed per kind (default 50)."},
+            },
+        },
+    },
+    {
+        "name": "describe",
+        "description": "A text summary of the build: size, main blocks and what each band of heights holds.",
+        "inputSchema": {"type": "object", "properties": {"region": _REGION}},
+    },
+    {
+        "name": "save",
+        "description": "Write the build to a .litematic (Litematica) or .schem (WorldEdit) file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "version": {"type": "string", "description": "Minecraft version, e.g. 1.21.4."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "guide",
+        "description": "How to build well with cantera: the loop, the rules and the API cheat sheet.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+
+class Session:
+    """The world and the variables the agent's code shares."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.scope = {"c": c, "w": c.World(), "__name__": "__main__"}
+        try:
+            import numpy
+
+            self.scope["np"] = numpy
+        except ImportError:
+            pass
+
+    @property
+    def world(self):
+        w = self.scope.get("w")
+        if not isinstance(w, c.World):
+            raise TypeError("`w` is not a cantera.World any more; run build with reset=true or assign w = c.World()")
+        return w
+
+    def build(self, code, reset=False):
+        if reset:
+            self.reset()
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                exec(compile(code, "<build>", "exec"), self.scope)
+        except BaseException:
+            # The traceback without this server's own frames.
+            tb = traceback.extract_tb(sys.exc_info()[2])
+            frames = [f for f in tb if f.filename == "<build>"]
+            lines = traceback.format_list(frames) + traceback.format_exception_only(*sys.exc_info()[:2])
+            return out.getvalue() + "Error:\n" + "".join(lines), True
+        try:
+            summary = f"world: {self.world!r}"
+        except TypeError as e:
+            summary = str(e)
+        return (out.getvalue() + summary).strip(), False
+
+
+def _region(value):
+    return None if value is None else tuple(tuple(corner) for corner in value)
+
+
+def call(session, name, args):
+    """Runs one tool. Returns (content list, is_error)."""
+    text = lambda s: [{"type": "text", "text": s}]  # noqa: E731
+    if name == "build":
+        out, bad = session.build(args["code"], bool(args.get("reset")))
+        return text(out), bad
+    if name == "render":
+        kw = {k: args[k] for k in ("angle", "side", "y", "grid") if k in args}
+        if "size" in args:
+            kw["size"] = tuple(args["size"])
+        if "region" in args:
+            kw["region"] = _region(args["region"])
+        image = session.world.render(view=args.get("view", "iso"), **kw)
+        return [{"type": "image", "data": base64.b64encode(image.png()).decode(), "mimeType": "image/png"}], False
+    if name == "check":
+        report = session.world.check(
+            _region(args.get("region")), floating=args.get("floating", True), limit=int(args.get("limit", 50))
+        )
+        return text(str(report)), False
+    if name == "describe":
+        return text(session.world.describe(_region(args.get("region")))), False
+    if name == "save":
+        summary = session.world.save(args["path"], version=args.get("version"))
+        shown = f"{summary.blocks:,} blocks in {tuple(summary.region.size)} -> {summary.path}"
+        return text("\n".join([shown, *summary.warnings])), False
+    if name == "guide":
+        return text(c.guide()), False
+    raise KeyError(name)
+
+
+def handle(session, message):
+    """The reply to one JSON-RPC message, or None for a notification."""
+    method, ident = message.get("method"), message.get("id")
+
+    def ok(result):
+        return {"jsonrpc": "2.0", "id": ident, "result": result}
+
+    def fail(code, text):
+        return {"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": text}}
+
+    if ident is None:  # a notification (initialized, cancelled...): no answer
+        return None
+    if method == "initialize":
+        asked = (message.get("params") or {}).get("protocolVersion", PROTOCOL)
+        return ok({
+            "protocolVersion": asked,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "cantera", "version": c.__version__},
+        })
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": TOOLS})
+    if method == "tools/call":
+        params = message.get("params") or {}
+        try:
+            content, bad = call(session, params.get("name"), params.get("arguments") or {})
+        except KeyError as e:
+            return fail(-32602, f"unknown tool {e}")
+        except Exception as e:  # a tool failed: the agent reads why and corrects
+            return ok({"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True})
+        return ok({"content": content, "isError": bad})
+    return fail(-32601, f"method not found: {method}")
+
+
+def main():
+    session = Session()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+        else:
+            reply = handle(session, message)
+        if reply is not None:
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

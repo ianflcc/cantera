@@ -391,7 +391,7 @@ impl World {
 
     /// The sections of `region` that exist, walking whichever is fewer: the
     /// region's sections or the world's.
-    fn keys_in(&self, region: IBox) -> Vec<IVec3> {
+    pub(crate) fn keys_in(&self, region: IBox) -> Vec<IVec3> {
         if region.section_span() <= self.sections.len() as u64 {
             region
                 .sections()

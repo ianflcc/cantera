@@ -38,3 +38,20 @@ region as a `uint32` array of block ids, see `block_id`), `heightmap`,
 `scatter`, `road`, `paste_many`, and `c.noise` (Perlin, simplex, Worley,
 fractal) and `c.layout` (grids and lots) are one call each: no loop over
 blocks. numpy is only needed by the calls that take or return arrays.
+
+## For agents: check, describe, guide
+
+```python
+print(w.check())      # unsupported torches, broken doors/beds, loose water, floating blocks...
+print(w.describe())   # size, main blocks and layers as text
+w.fingerprint()       # same build, same hash, in any process
+print(c.guide())      # AGENTS.md: the build, look, check, correct loop and the rules
+```
+
+`check()` reports what a render hides, each issue with its `(x, y, z)`.
+`python -m cantera.mcp` (or the `cantera-mcp` script) is a stdio MCP server
+with `build`, `render`, `check`, `describe`, `save` and `guide` tools, for
+agents that cannot run Python themselves; `skills/cantera-build` in the repo is
+a Claude Code skill with the same flow. The `examples/` folder has a house,
+tower, castle, village and city; each has a `build()` and passes `check()`.
+

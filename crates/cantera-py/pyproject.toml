@@ -19,6 +19,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.scripts]
+cantera-mcp = "cantera.mcp:main"
+
 [project.optional-dependencies]
 numpy = ["numpy>=1.21"]
 test = ["pytest>=7"]

@@ -1,6 +1,7 @@
 //! `World`: the sparse build, and everything you do to it.
 
 use crate::block::{to_block, PyBlock};
+use crate::check::PyCheckReport;
 use crate::errors::{describe, from_core, with_call, CanteraWarning};
 use crate::geom::{extent, ivec3, to_box, volume, PyBox};
 use crate::pattern::to_pattern;
@@ -11,7 +12,10 @@ use crate::terrain;
 use cantera_core::version::McVersion;
 use cantera_core::version::{find, latest};
 use cantera_core::CollectReport;
-use cantera_world::{BlockId, Cuboid, Cylinder, DVec3, Ellipsoid, IBox, IVec3, Shape, World};
+use cantera_world::{
+    BlockId, CheckOptions, CheckReport, Cuboid, Cylinder, DVec3, Ellipsoid, IBox, IVec3, Shape,
+    World,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use std::path::PathBuf;
@@ -786,6 +790,76 @@ impl PyWorld {
             }
         });
         Ok(at.len())
+    }
+
+    /// Looks for the mistakes that look fine in a render but break in the
+    /// game, with exact coordinates: torches, plants, carpets, rails, signs
+    /// and ladders with nothing to hold them, door halves and beds that are
+    /// incomplete, tall plants missing a half, water or lava that can flow
+    /// out, groups of blocks that do not touch the ground layer (`floating`;
+    /// `ground` is that layer's `y`, default the lowest block) and blocks
+    /// that do not exist in the world's Minecraft version.
+    ///
+    /// Looks in `region` (default: the whole build); `limit` caps how many of
+    /// each kind are listed (the totals still count all). Returns a
+    /// `CheckReport`: `report.ok`, `report.issues`, `print(report)`.
+    #[pyo3(signature = (region=None, *, floating=true, ground=None, limit=50))]
+    fn check(
+        &self,
+        py: Python<'_>,
+        region: Option<&Bound<'_, PyAny>>,
+        floating: bool,
+        ground: Option<i64>,
+        limit: usize,
+    ) -> PyResult<PyCheckReport> {
+        const CALL: &str = "World.check";
+        let Some(b) = (match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => self.inner.bounds(),
+        }) else {
+            return Ok(CheckReport::default().into());
+        };
+        let ground = ground
+            .map(|g| {
+                i32::try_from(g).map_err(|_| {
+                    PyValueError::new_err(format!("{CALL}(ground): {g} is out of range"))
+                })
+            })
+            .transpose()?;
+        let opts = CheckOptions {
+            floating,
+            ground,
+            limit,
+            data_version: self.version.data_version,
+        };
+        Ok(py.detach(|| self.inner.check(b, &opts)).into())
+    }
+
+    /// A plain-text summary of `region` (default: the whole build) for
+    /// reasoning without a picture: size, how full the box is, the `top`
+    /// main blocks, and what each band of heights is made of.
+    #[pyo3(signature = (region=None, top=8))]
+    fn describe(
+        &self,
+        py: Python<'_>,
+        region: Option<&Bound<'_, PyAny>>,
+        top: usize,
+    ) -> PyResult<String> {
+        const CALL: &str = "World.describe";
+        let Some(b) = (match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => self.inner.bounds(),
+        }) else {
+            return Ok("empty: nothing built yet".into());
+        };
+        Ok(py.detach(|| self.inner.describe(b, top.max(1))))
+    }
+
+    /// A 16-digit hex hash of every block and where it is. The same build
+    /// always has the same fingerprint, in any process, however it was made:
+    /// compare two to know if a change altered anything.
+    fn fingerprint(&self, py: Python<'_>) -> String {
+        format!("{:016x}", py.detach(|| self.inner.fingerprint()))
     }
 
     /// A picture of the build, to see what you made.

@@ -17,10 +17,12 @@ from ._cantera import (
     Box,
     CanteraError,
     CanteraWarning,
+    CheckReport,
     Cylinder,
     Ellipsoid,
     EmptyWorldError,
     Image,
+    Issue,
     Pattern,
     PatternError,
     Polygon,
@@ -44,16 +46,26 @@ from ._cantera import (
 from . import layout, noise
 from ._template import template
 
+
+def guide():
+    """The guide for agents (AGENTS.md) as text: the build, look, check, correct
+    loop, the rules that make builds right the first time and the API cheat sheet."""
+    from pathlib import Path
+
+    return Path(__file__).with_name("AGENTS.md").read_text(encoding="utf-8")
+
 __all__ = [
     "Block",
     "BlockError",
     "Box",
     "CanteraError",
     "CanteraWarning",
+    "CheckReport",
     "Cylinder",
     "Ellipsoid",
     "EmptyWorldError",
     "Image",
+    "Issue",
     "Pattern",
     "PatternError",
     "Polygon",
@@ -70,6 +82,7 @@ __all__ = [
     "block_name",
     "find_blocks",
     "from_model",
+    "guide",
     "layout",
     "load",
     "mix",

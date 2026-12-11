@@ -234,6 +234,26 @@ con un margen de √2 porque las posiciones se redondean).
 - Determinismo: misma semilla, mismo resultado, para poder iterar sin que todo
   cambie.
 
+**Estado: completada (2026-12-11).** Hecho: `World.check` (reglas por bloque
+y estado en `cantera-world/src/check.rs`: soporte de antorchas, plantas,
+alfombras, rieles, carteles, escaleras de mano, botones y linternas; puertas,
+camas y plantas altas incompletas; agua y lava que fluyen; estructuras
+flotantes por relleno 26-conexo desde la capa del suelo; bloques inexistentes
+en la versión), `World.describe` y `World.fingerprint` (hash independiente del
+proceso, del orden de ids y de la representación interna), `cantera.guide()` y
+`AGENTS.md` dentro del paquete, `python -m cantera`, la skill
+`skills/cantera-build`, los ejemplos `casa`, `torre`, `castillo`, `pueblo` y
+`ciudad` (los cinco pasan `check()`; el pueblo se escribió usando solo la API de
+la guía) y el servidor MCP `cantera.mcp` (JSON-RPC por stdio, sin dependencias).
+Decisiones: (1) `check()` encontró errores reales en los propios ejemplos (una
+aspillera detrás de una escalera de mano, farolas flotando por usar la altura
+de otra columna), que es el uso que se busca; (2) el MCP ejecuta el código que
+recibe con `exec`, igual que un prompt de Python, y lo avisa en su docstring;
+(3) `fingerprint` hashea nombres y posiciones, no los bytes del archivo, porque
+los `.litematic` llevan marcas de tiempo. Pendiente fuera de este entorno:
+probar la skill dentro de una sesión de Claude Code con un agente que solo lea
+la guía.
+
 **Terminado cuando:** un agente, partiendo solo de la guía, construye un
 pueblo completo sin errores de `check()` y el flujo con la skill funciona en
 Claude Code.

@@ -183,6 +183,44 @@ class Pattern:
     def at(self, pos: Coord) -> Block:
         """The block this pattern puts at ``pos``."""
 
+def guide() -> str:
+    """The guide for agents (AGENTS.md) as text: the build, look, check, correct
+    loop, the rules that make builds right the first time and the API cheat sheet.
+    ``python -m cantera`` prints it too."""
+
+class Issue:
+    """One problem found by ``World.check()``."""
+
+    kind: str
+    """``"unsupported"``, ``"broken_door"``, ``"broken_bed"``, ``"broken_plant"``,
+    ``"loose_fluid"``, ``"floating"`` or ``"too_new"``."""
+    pos: Optional[Tuple[int, int, int]]
+    """Where it is: the block itself, or for ``"floating"`` the lowest corner of the loose group."""
+    block: Optional[str]
+    """The block there, with its state."""
+    message: str
+    """A sentence saying what is wrong and where."""
+
+class CheckReport:
+    """The result of ``World.check()``: ``report.ok``, ``report.issues`` and ``print(report)``.
+
+    >>> report = w.check()
+    >>> if not report.ok:
+    ...     for issue in report.issues:
+    ...         print(issue.kind, issue.pos, issue.message)
+    """
+
+    ok: bool
+    """``True`` when nothing was found (skipped checks are in ``notes``)."""
+    issues: List[Issue]
+    """The problems found, sorted by kind and position; at most ``limit`` of each kind."""
+    totals: Dict[str, int]
+    """How many problems there are of each kind, all of them: ``{"unsupported": 3}``."""
+    notes: List[str]
+    """Checks that were skipped and why."""
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[Issue]: ...
+
 def mix(blocks: Union[Mapping[BlockLike, int], Iterable[Union[BlockLike, Tuple[BlockLike, int]]]], seed: int = 0) -> Pattern:
     """A weighted random mix of blocks.
 
@@ -533,6 +571,36 @@ class World:
         0/90/180/270, ``"random"`` (each copy turns by a quarter chosen from
         ``seed``) or one angle per point; ``mirror`` is ``None``, ``"x"``,
         ``"z"``, ``"xz"`` or ``"random"``. Returns how many copies were pasted."""
+    def check(
+        self,
+        region: Optional[RegionLike] = None,
+        *,
+        floating: bool = True,
+        ground: Optional[int] = None,
+        limit: int = 50,
+    ) -> CheckReport:
+        """Looks for the mistakes that look fine in a render but break in the game,
+        with exact coordinates: torches, plants, carpets, rails, signs and ladders
+        with nothing to hold them, door halves and beds that are incomplete, tall
+        plants missing a half, water or lava that can flow out, groups of blocks
+        that do not touch the ground layer (``floating``; ``ground`` is that
+        layer's ``y``, default the lowest block) and blocks that do not exist in
+        the world's Minecraft version.
+
+        Looks in ``region`` (default: the whole build); ``limit`` caps how many of
+        each kind are listed (the totals still count all).
+
+        >>> report = w.check()
+        >>> print(report)            # "check: nothing found" or each problem with (x, y, z)
+        """
+    def describe(self, region: Optional[RegionLike] = None, top: int = 8) -> str:
+        """A plain-text summary of ``region`` (default: the whole build) for
+        reasoning without a picture: size, how full the box is, the ``top`` main
+        blocks and what each band of heights is made of."""
+    def fingerprint(self) -> str:
+        """A 16-digit hex hash of every block and where it is. The same build always
+        has the same fingerprint, in any process, however it was made: compare two
+        to know if a change altered anything."""
     def materials(self) -> List[Tuple[str, int]]:
         """The bill of materials: ``[(name, count), ...]``, most used first."""
     def stats(self) -> Stats:
