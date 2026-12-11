@@ -1,0 +1,396 @@
+"""Build huge Minecraft structures from Python.
+
+>>> import cantera as c
+>>> w = c.World()
+>>> w.box((0, 0, 0), (9, 0, 9), "stone")
+>>> w.sphere((5, 6, 5), 4, c.mix({"glass": 3, "air": 1}, seed=1))
+>>> w.save("build.litematic")
+
+How to build well
+-----------------
+* Python gives the orders, Rust does the work. One ``box``/``fill``/``sphere``/
+  ``cylinder``/``replace`` call can place millions of blocks in milliseconds;
+  a Python ``for`` loop over single blocks is hundreds of times slower. Use
+  ``set_many`` when you really have a list of single blocks.
+* Empty space costs nothing: only what you build uses memory.
+* Coordinates are block positions: x east, y up, z south. Any integer,
+  negative ones too. Wherever a position is expected, a tuple ``(x, y, z)``,
+  a list or a ``Vec3`` works.
+* Wherever a block is expected, a name works: ``"stone"``,
+  ``"minecraft:oak_stairs[facing=east,half=top]"``. A wrong name raises
+  ``BlockError`` that names the closest valid block.
+* Wherever a pattern is expected you can pass a block or ``mix(...)``.
+* Later calls overwrite earlier ones, block by block. Fill the big shapes
+  first, then carve with ``"air"``, then add details.
+* Two corners always include both corners: ``box((0,0,0), (9,0,9), ...)`` is
+  10 x 1 x 10 blocks.
+* Same seed, same result: ``mix`` is deterministic.
+
+Errors
+------
+Every error says which call failed and why. ``CanteraError`` (a
+``ValueError``) is the base class; ``BlockError`` means a bad block name or
+state, ``PatternError`` a bad mix, ``VersionError`` an unknown Minecraft
+version and ``EmptyWorldError`` that there was nothing to save. A wrong
+argument type raises ``TypeError``, a wrong value ``ValueError``.
+"""
+
+from os import PathLike
+from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+
+__version__: str
+
+Coord = Union["Vec3", Sequence[int]]
+"""A block position: ``Vec3`` or three integers ``(x, y, z)``."""
+BlockLike = Union[str, "Block"]
+"""A block: its name (``"stone"``) or a ``Block``."""
+PatternLike = Union[str, "Block", "Pattern"]
+"""What to fill with: a block name, a ``Block`` or ``mix(...)``."""
+RegionLike = Union["Box", Tuple[Coord, Coord], Tuple[range, range, range]]
+"""A box: ``Box``, two corners (both included) or three ``range``s (end excluded)."""
+ShapeLike = Union["Box", "Sphere", "Ellipsoid", "Cylinder", "Polygon", Tuple[Coord, Coord]]
+"""Anything that can be filled: a shape, or two corners meaning a box."""
+
+class CanteraError(ValueError):
+    """Base class of every error cantera raises on purpose."""
+
+class BlockError(CanteraError):
+    """A block name or block state that does not exist.
+
+    The message names the closest valid block when there is one:
+    ``invalid block "stone_brick": unknown block; did you mean minecraft:stone_bricks?``
+    """
+
+class PatternError(CanteraError):
+    """A pattern (mix) that cannot be built, e.g. every weight is 0."""
+
+class VersionError(CanteraError):
+    """A Minecraft version cantera does not know. The message lists the known ones."""
+
+class EmptyWorldError(CanteraError):
+    """There is nothing to save: the world (or the region) has no blocks."""
+
+class CanteraWarning(UserWarning):
+    """Something may not work in the target version, e.g. a block newer than it."""
+
+class Vec3:
+    """A block position or offset: three integers, with arithmetic.
+
+    >>> Vec3(1, 2, 3) + (1, 0, 0)
+    Vec3(2, 2, 3)
+
+    Tuples work everywhere a ``Vec3`` does; use it for ``a + b``, ``a - b`` and ``a * 2``.
+    """
+
+    x: int
+    y: int
+    z: int
+    def __init__(self, x: int, y: int, z: int) -> None: ...
+    def to_tuple(self) -> Tuple[int, int, int]:
+        """The position as a plain ``(x, y, z)`` tuple."""
+    def __len__(self) -> int: ...
+    def __getitem__(self, i: int) -> int: ...
+    def __iter__(self) -> Iterator[int]: ...
+    def __add__(self, other: Coord) -> Vec3: ...
+    def __radd__(self, other: Coord) -> Vec3: ...
+    def __sub__(self, other: Coord) -> Vec3: ...
+    def __rsub__(self, other: Coord) -> Vec3: ...
+    def __mul__(self, k: int) -> Vec3: ...
+    def __rmul__(self, k: int) -> Vec3: ...
+    def __neg__(self) -> Vec3: ...
+    def __hash__(self) -> int: ...
+
+class Box:
+    """An axis-aligned box of blocks, both corners included.
+
+    >>> b = Box((0, 0, 0), (9, 4, 9))
+    >>> b.size, b.volume
+    (Vec3(10, 5, 10), 500)
+
+    Wherever a box is expected you can also pass ``((x1, y1, z1), (x2, y2, z2))``
+    or ``(range(0, 10), range(0, 5), range(0, 10))`` (ranges exclude their end,
+    like Python).
+    """
+
+    min: Vec3
+    """Lowest corner."""
+    max: Vec3
+    """Highest corner (included)."""
+    size: Vec3
+    """Blocks along x, y and z."""
+    volume: int
+    """Number of blocks inside."""
+    def __init__(self, a: Coord, b: Coord) -> None:
+        """The box between two opposite corners, in any order."""
+    @staticmethod
+    def from_size(origin: Coord, size: Coord) -> Box:
+        """The box of ``size`` blocks whose lowest corner is ``origin``."""
+    def contains(self, p: Coord) -> bool:
+        """``True`` when block ``p`` is inside (``p in box`` works too)."""
+    def intersect(self, other: RegionLike) -> Optional[Box]:
+        """The part both boxes share, or ``None``."""
+    def union(self, other: RegionLike) -> Box:
+        """The smallest box holding both."""
+    def expand(self, n: int) -> Box:
+        """The box grown by ``n`` blocks on every side (shrunk when negative)."""
+    def shifted(self, offset: Coord) -> Box:
+        """The box moved by ``offset``."""
+    def __contains__(self, p: Coord) -> bool: ...
+    def __hash__(self) -> int: ...
+
+class Block:
+    """A Minecraft block state such as ``oak_stairs[facing=north,half=bottom]``.
+
+    >>> Block("oak_stairs", facing="north", half="bottom")
+    Block('minecraft:oak_stairs[facing=north,half=bottom]')
+    >>> Block("lantern", hanging=True).name
+    'minecraft:lantern[hanging=true]'
+
+    Anywhere a block is expected a plain string works and is checked the same
+    way. Unknown names raise ``BlockError`` with a suggestion. Use
+    ``find_blocks`` to look names up and ``block_info`` to see the state
+    values a block accepts.
+    """
+
+    name: str
+    """Full canonical name: ``minecraft:oak_stairs[facing=north,half=bottom]``."""
+    id: str
+    """Name without state: ``minecraft:oak_stairs``."""
+    properties: Dict[str, str]
+    """The state values this block has."""
+    is_air: bool
+    """``True`` for air, cave air and void air."""
+    def __init__(self, name: str, **props: Union[str, bool, int]) -> None:
+        """``props`` are state values; ``True`` becomes ``"true"``."""
+    def with_state(self, **props: Union[str, bool, int]) -> Block:
+        """The same block with some state values changed.
+
+        >>> Block("oak_stairs", facing="north").with_state(facing="south").name
+        'minecraft:oak_stairs[facing=south]'
+        """
+    def __hash__(self) -> int: ...
+
+class Pattern:
+    """A seeded, weighted mix of blocks. Make one with ``mix``.
+
+    Each block position picks its block from a hash of the position and the
+    seed, so the same seed always builds the same thing, in any order.
+    """
+
+    def at(self, pos: Coord) -> Block:
+        """The block this pattern puts at ``pos``."""
+
+def mix(blocks: Union[Mapping[BlockLike, int], Iterable[Union[BlockLike, Tuple[BlockLike, int]]]], seed: int = 0) -> Pattern:
+    """A weighted random mix of blocks.
+
+    ``blocks`` is a list of names (equal weights), a list of ``(block, weight)``
+    pairs or a dict ``{block: weight}``. Weights are whole numbers; entries
+    with weight 0 are dropped and at least one must remain.
+
+    >>> mix({"stone_bricks": 6, "mossy_stone_bricks": 2, "cracked_stone_bricks": 2}, seed=7)
+    >>> mix(["stone", "cobblestone", "andesite"])
+    >>> mix({"glass": 1, "air": 1})   # half of the blocks become holes
+    """
+
+class Sphere:
+    """A ball: every block whose center is within ``radius`` of the center of block ``center``.
+
+    >>> w.fill(Sphere((0, 10, 0), 8), "stone")
+    """
+
+    bounds: Box
+    """The box that contains the shape."""
+    def __init__(self, center: Coord, radius: float) -> None: ...
+
+class Ellipsoid:
+    """A stretched ball with a radius per axis.
+
+    ``center`` is a block position (fractions allowed, so a dome over an even
+    width can sit between two blocks) and ``radii`` are ``(rx, ry, rz)``.
+    """
+
+    bounds: Box
+    """The box that contains the shape."""
+    def __init__(self, center: Sequence[float], radii: Sequence[float]) -> None: ...
+    @staticmethod
+    def fit(region: RegionLike) -> Ellipsoid:
+        """The largest ellipsoid that fits inside ``region``."""
+
+class Cylinder:
+    """A round column along an axis.
+
+    It starts at block ``base`` and is ``length`` blocks long along ``axis``
+    (``"x"``, ``"y"`` or ``"z"``); a negative ``length`` goes the other way.
+
+    >>> w.fill(Cylinder((0, 0, 0), 4.5, 30), "stone_bricks")   # a tower
+    """
+
+    bounds: Box
+    """The box that contains the shape."""
+    def __init__(self, base: Coord, radius: float, length: int, axis: str = "y") -> None: ...
+
+class Polygon:
+    """A flat polygon extruded up: ``(x, z)`` corners from ``y0`` to ``y1`` (both included).
+
+    The corners can be in any winding order and the polygon may be concave.
+    They are block-*corner* coordinates, so ``[(0, 0), (4, 0), (4, 4), (0, 4)]``
+    covers blocks 0 to 3 on both axes.
+    """
+
+    bounds: Box
+    """The box that contains the shape."""
+    def __init__(self, points: Iterable[Sequence[int]], y0: int, y1: Optional[int] = None) -> None: ...
+
+class Stats:
+    """What ``World.stats()`` reports."""
+
+    bounds: Optional[Box]
+    """Box around every block, or ``None`` when the world is empty."""
+    blocks: int
+    """Non-air blocks."""
+    kinds: int
+    """Different block states in use."""
+    sections: int
+    """16x16x16 sections that exist in memory."""
+    memory_bytes: int
+    """Heap memory used, in bytes (an estimate)."""
+
+class SaveSummary:
+    """What ``World.save()`` wrote."""
+
+    path: str
+    """The file written."""
+    region: Box
+    """The region saved."""
+    blocks: int
+    """Non-air blocks in the file."""
+    counts: List[Tuple[str, int]]
+    """``[(block name, count), ...]``, most used first."""
+    warnings: List[str]
+    """Problems that did not stop the save (also issued as ``CanteraWarning``)."""
+    version: str
+    """Minecraft version the file was written for."""
+
+class World:
+    """A Minecraft build of any size.
+
+    Only the parts you touch use memory: an empty sky costs nothing, and a
+    filled box of one block costs a few bytes per 16x16x16 section. Every
+    operation that does real work runs in parallel and releases the GIL.
+
+    >>> w = World()
+    >>> w.box((0, 0, 0), (19, 0, 19), "grass_block")
+    >>> w.box((2, 1, 2), (17, 8, 17), "stone_bricks", hollow=True)
+    >>> w.save("house.litematic")
+
+    A ``World`` is not thread-safe: calling it from two threads at the same
+    time raises ``RuntimeError("Already borrowed")``. Use one world per
+    thread, or ``copy`` it.
+    """
+
+    version: str
+    """Minecraft version ``save`` writes for by default, like ``"1.21.11"``."""
+    bounds: Optional[Box]
+    """The box around everything built, or ``None`` for an empty world."""
+    def __init__(self, version: Optional[str] = None) -> None:
+        """A new empty world for ``version`` (default: the newest, or the one
+        ``cantera run --mc-version`` set). See ``versions()``."""
+    def get(self, pos: Coord) -> Block:
+        """The block at ``pos``; air where nothing was built."""
+    def set(self, pos: Coord, block: BlockLike) -> None:
+        """Puts one block at ``pos``.
+
+        For more than a handful of blocks use ``fill``, the shape methods or
+        ``set_many``: they do the work in Rust.
+        """
+    def set_many(self, cells: Iterable[Tuple[Coord, BlockLike]]) -> None:
+        """Puts many blocks at once: ``cells`` is an iterable of ``(pos, block)``.
+
+        When a position appears twice the later one wins. Much faster than
+        calling ``set`` in a loop.
+        """
+    def fill(self, shape: ShapeLike, pattern: PatternLike, hollow: bool = False) -> None:
+        """Fills ``shape`` with ``pattern``.
+
+        ``shape`` is a ``Box``, ``Sphere``, ``Ellipsoid``, ``Cylinder`` or
+        ``Polygon``, or two corners ``((x1, y1, z1), (x2, y2, z2))`` (both
+        included). With ``hollow=True`` a box gets only its six faces and keeps
+        whatever is inside.
+
+        >>> w.fill(((0, 0, 0), (9, 0, 9)), "stone")
+        >>> w.fill(Sphere((5, 5, 5), 4), mix({"glass": 1, "air": 1}))
+        """
+    def box(self, a: Coord, b: Coord, pattern: PatternLike, hollow: bool = False) -> None:
+        """A box between corners ``a`` and ``b`` (both included), solid or ``hollow``.
+
+        >>> w.box((0, 0, 0), (9, 4, 9), "oak_planks", hollow=True)  # a 10x5x10 room shell
+        """
+    def sphere(self, center: Coord, radius: float, pattern: PatternLike) -> None:
+        """A ball of ``radius`` blocks around the block at ``center``."""
+    def ellipsoid(self, center: Sequence[float], radii: Sequence[float], pattern: PatternLike) -> None:
+        """A stretched ball: ``radii`` is ``(rx, ry, rz)``; ``center`` is a block
+        position (fractions allowed)."""
+    def cylinder(self, base: Coord, radius: float, length: int, pattern: PatternLike, axis: str = "y") -> None:
+        """A round column from block ``base``, ``length`` blocks long along
+        ``axis`` (``"x"``, ``"y"`` or ``"z"``; negative ``length`` goes the other way).
+
+        >>> w.cylinder((0, 0, 0), 4.5, 30, "stone_bricks")        # a tower
+        >>> w.cylinder((0, 5, 0), 3, 20, "air", axis="x")         # a tunnel through it
+        """
+    def polygon(self, points: Iterable[Sequence[int]], y0: int, y1: int, pattern: PatternLike) -> None:
+        """A flat polygon of ``(x, z)`` corners extruded from ``y0`` to ``y1`` (both
+        included). See ``Polygon``."""
+    def line(self, a: Coord, b: Coord, pattern: PatternLike) -> None:
+        """A straight line of blocks from ``a`` to ``b``, both included."""
+    def replace(self, old: BlockLike, new: PatternLike, shape: Optional[ShapeLike] = None) -> None:
+        """Inside ``shape`` (every block built so far when ``None``), every
+        ``old`` block becomes ``new``, which can be a mix.
+
+        >>> w.replace("stone_bricks", mix({"stone_bricks": 5, "mossy_stone_bricks": 1}, seed=3))
+        """
+    def clear(self, shape: Optional[ShapeLike] = None) -> None:
+        """Turns the blocks of ``shape`` into air; with no shape, empties the whole world."""
+    def copy(self) -> World:
+        """A copy that shares memory with this world until either is edited."""
+    def compact(self) -> None:
+        """Frees memory held by sections that are all air or hold stale palette entries."""
+    def count(self, block: Optional[BlockLike] = None) -> int:
+        """How many blocks of ``block`` there are (all non-air blocks if omitted)."""
+    def materials(self) -> List[Tuple[str, int]]:
+        """The bill of materials: ``[(name, count), ...]``, most used first."""
+    def stats(self) -> Stats:
+        """Size and memory of the build."""
+    def save(self, path: Union[str, PathLike[str], None] = None, version: Optional[str] = None, region: Optional[RegionLike] = None) -> SaveSummary:
+        """Writes the build to a ``.litematic`` or ``.schem`` file (the extension
+        picks the format) and returns a ``SaveSummary``.
+
+        ``path`` may be left out when the script runs under
+        ``cantera run script.py -o out.litematic``. ``version`` overrides the
+        world's Minecraft version; ``region`` saves only that part instead of
+        everything. An existing file is replaced, and only once the new one is
+        complete. Problems that do not stop the save (a block newer than the
+        version, a build taller than the world) are issued as
+        ``CanteraWarning`` and listed in ``SaveSummary.warnings``.
+
+        Raises ``EmptyWorldError`` when there is nothing to save.
+        """
+    def __len__(self) -> int:
+        """Number of non-air blocks."""
+
+def find_blocks(query: str, limit: int = 40) -> List[str]:
+    """Block names containing ``query``, best matches first.
+
+    >>> find_blocks("stair")[:2]
+    ['minecraft:acacia_stairs', 'minecraft:andesite_stairs']
+    """
+
+def block_info(name: str) -> Dict[str, object]:
+    """What a block is: ``{"id", "added", "properties"}``, where ``properties``
+    maps each state property to the values it takes.
+
+    >>> block_info("oak_stairs")["properties"]["half"]
+    ['bottom', 'top']
+    """
+
+def versions() -> List[str]:
+    """The Minecraft versions cantera can write for, oldest first."""

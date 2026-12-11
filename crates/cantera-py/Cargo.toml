@@ -1,0 +1,24 @@
+[package]
+name = "cantera-py"
+description = "Python bindings for cantera-world: build Minecraft structures from a script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "_cantera"
+crate-type = ["cdylib"]
+# The tests are pytest's (crates/cantera-py/tests); a Rust test binary would
+# need a Python runtime on PATH just to start.
+test = false
+doctest = false
+
+[features]
+# maturin turns this on (pyproject.toml); plain `cargo build` links Python.
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+cantera-core = { path = "../cantera-core" }
+cantera-world = { path = "../cantera-world" }
+glam = "0.29"
+pyo3 = { version = "0.30", features = ["abi3-py39"] }

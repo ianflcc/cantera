@@ -1,0 +1,555 @@
+//! `World`: the sparse build, and everything you do to it.
+
+use crate::block::{to_block, PyBlock};
+use crate::errors::{describe, from_core, with_call, CanteraWarning};
+use crate::geom::{extent, ivec3, to_box, volume, PyBox};
+use crate::pattern::to_pattern;
+use crate::shapes::{check_length, parse_axis, to_shape, AnyShape};
+use cantera_core::version::McVersion;
+use cantera_core::version::{find, latest};
+use cantera_core::CollectReport;
+use cantera_world::{BlockId, Cuboid, Cylinder, DVec3, Ellipsoid, IBox, IVec3, Shape, World};
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use std::path::PathBuf;
+
+/// Most 16³ sections one operation may touch (4 million blocks each 4096:
+/// a 2500³ cube). Past this a typo like `Sphere(c, 1e9)` would eat the
+/// machine instead of failing.
+const MAX_SECTIONS: u64 = 4_000_000;
+
+/// Environment variables set by `cantera run`.
+const ENV_OUTPUT: &str = "CANTERA_OUTPUT";
+const ENV_VERSION: &str = "CANTERA_MC_VERSION";
+
+fn version_named(name: &str, call: &str) -> PyResult<&'static McVersion> {
+    find(name).map_err(|e| from_core(call, e))
+}
+
+/// A Minecraft build of any size.
+///
+/// Only the parts you touch use memory: an empty sky costs nothing, and a
+/// filled box of one block costs a few bytes per 16×16×16 section. Every
+/// operation that does real work runs in parallel and releases the GIL.
+///
+/// Coordinates are blocks: x east, y up, z south, any integer, negatives
+/// included. `World()` targets the newest Minecraft version unless you give
+/// one (or `cantera run --mc-version` did).
+#[pyclass(name = "World", module = "cantera")]
+pub struct PyWorld {
+    inner: World,
+    version: &'static McVersion,
+}
+
+fn too_big(shape: &impl Shape, call: &str) -> PyResult<()> {
+    let b = shape.bounds();
+    let (lo, hi): (IVec3, IVec3) = (b.min >> 4, b.max >> 4);
+    let sections = (hi - lo + IVec3::ONE).as_dvec3().element_product();
+    if sections > MAX_SECTIONS as f64 {
+        let s = b.size();
+        return Err(PyValueError::new_err(format!(
+            "{call}: the shape spans {} x {} x {} blocks ({sections} sections); the limit is {MAX_SECTIONS} sections per call. Check the radius and the corners",
+            s.x, s.y, s.z
+        )));
+    }
+    Ok(())
+}
+
+#[pymethods]
+impl PyWorld {
+    #[new]
+    #[pyo3(signature = (version=None))]
+    fn new(version: Option<&str>) -> PyResult<Self> {
+        let version = match version {
+            Some(v) => version_named(v, "World")?,
+            None => match std::env::var(ENV_VERSION) {
+                Ok(v) if !v.is_empty() => version_named(&v, "World (from CANTERA_MC_VERSION)")?,
+                _ => latest(),
+            },
+        };
+        Ok(PyWorld {
+            inner: World::new(),
+            version,
+        })
+    }
+
+    /// The Minecraft version `save` writes for by default, like `"1.21.11"`.
+    #[getter]
+    fn version(&self) -> &'static str {
+        self.version.name
+    }
+
+    /// The block at `pos` (air where nothing was built).
+    fn get(&self, pos: &Bound<'_, PyAny>) -> PyResult<PyBlock> {
+        let p = ivec3(pos, "pos").map_err(|e| with_call(pos.py(), "World.get", "pos", e))?;
+        Ok(PyBlock(self.inner.get(p)))
+    }
+
+    /// Puts one block at `pos`. For more than a handful of blocks use
+    /// `fill`, the shape methods or `set_many`: they do the work in Rust.
+    fn set(&mut self, pos: &Bound<'_, PyAny>, block: &Bound<'_, PyAny>) -> PyResult<()> {
+        let py = pos.py();
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, "World.set", "pos", e))?;
+        let b = to_block(block, "World.set(block)")?;
+        self.inner.set(p, b);
+        Ok(())
+    }
+
+    /// Puts many blocks at once: `cells` is an iterable of `(pos, block)`.
+    /// When a position appears twice the later one wins.
+    fn set_many(&mut self, py: Python<'_>, cells: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut parsed: Vec<(IVec3, BlockId)> = Vec::new();
+        let mut cache: Vec<(Py<PyAny>, BlockId)> = Vec::new();
+        for (i, cell) in cells
+            .try_iter()
+            .map_err(|_| {
+                PyTypeError::new_err(format!(
+                    "World.set_many(cells): expected an iterable of (pos, block) pairs, got {}",
+                    describe(cells)
+                ))
+            })?
+            .enumerate()
+        {
+            let cell = cell?;
+            let pair: Vec<Bound<'_, PyAny>> = cell
+                .try_iter()
+                .and_then(|it| it.collect::<PyResult<Vec<_>>>())
+                .unwrap_or_default();
+            let [pos, block] = &pair[..] else {
+                return Err(PyTypeError::new_err(format!(
+                    "World.set_many(cells[{i}]): expected a (pos, block) pair, got {}",
+                    describe(&cell)
+                )));
+            };
+            let p = ivec3(pos, "pos")
+                .map_err(|e| with_call(py, "World.set_many", &format!("cells[{i}]"), e))?;
+            // Strings repeat a lot; identical objects are parsed once.
+            let b = match cache.iter().find(|(o, _)| o.bind(py).is(block)) {
+                Some((_, b)) => *b,
+                None => {
+                    let b = to_block(block, &format!("World.set_many(cells[{i}])"))?;
+                    if cache.len() < 16 {
+                        cache.push((block.clone().unbind(), b));
+                    }
+                    b
+                }
+            };
+            parsed.push((p, b));
+        }
+        py.detach(|| self.inner.set_many(&parsed));
+        Ok(())
+    }
+
+    /// Fills `shape` with `pattern`. The shape is a `Box`, `Sphere`,
+    /// `Ellipsoid`, `Cylinder` or `Polygon`, or just two corners
+    /// `((x1, y1, z1), (x2, y2, z2))`, both included. With `hollow=True` a
+    /// box gets only its six faces and keeps what is inside.
+    #[pyo3(signature = (shape, pattern, hollow=false))]
+    fn fill(
+        &mut self,
+        py: Python<'_>,
+        shape: &Bound<'_, PyAny>,
+        pattern: &Bound<'_, PyAny>,
+        hollow: bool,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.fill";
+        let shape = to_shape(shape, "shape").map_err(|e| with_call(py, CALL, "shape", e))?;
+        let pattern = to_pattern(pattern, "World.fill(pattern)")?;
+        too_big(&shape, CALL)?;
+        if hollow {
+            let AnyShape::Box(Cuboid(b)) = shape else {
+                return Err(PyValueError::new_err(format!(
+                    "{CALL}: hollow=True works on boxes; for a hollow sphere or cylinder fill the shape and clear a smaller one inside"
+                )));
+            };
+            py.detach(|| self.inner.fill_hollow(b, &pattern));
+        } else {
+            py.detach(|| self.inner.fill(&shape, &pattern));
+        }
+        Ok(())
+    }
+
+    /// A box between two corners, solid or `hollow`.
+    #[pyo3(signature = (a, b, pattern, hollow=false))]
+    #[pyo3(name = "box")]
+    fn box_(
+        &mut self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+        pattern: &Bound<'_, PyAny>,
+        hollow: bool,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.box";
+        let region = IBox::new(
+            ivec3(a, "a").map_err(|e| with_call(py, CALL, "a", e))?,
+            ivec3(b, "b").map_err(|e| with_call(py, CALL, "b", e))?,
+        );
+        let pattern = to_pattern(pattern, "World.box(pattern)")?;
+        too_big(&Cuboid(region), CALL)?;
+        py.detach(|| {
+            if hollow {
+                self.inner.fill_hollow(region, &pattern)
+            } else {
+                self.inner.fill(&Cuboid(region), &pattern)
+            }
+        });
+        Ok(())
+    }
+
+    /// A ball of `radius` blocks around the block at `center`.
+    fn sphere(
+        &mut self,
+        py: Python<'_>,
+        center: &Bound<'_, PyAny>,
+        radius: f64,
+        pattern: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.sphere";
+        let c = ivec3(center, "center").map_err(|e| with_call(py, CALL, "center", e))?;
+        extent(radius, "radius").map_err(|e| with_call(py, CALL, "radius", e))?;
+        let shape = Ellipsoid::sphere(c, radius);
+        let pattern = to_pattern(pattern, "World.sphere(pattern)")?;
+        too_big(&shape, CALL)?;
+        py.detach(|| self.inner.fill(&shape, &pattern));
+        Ok(())
+    }
+
+    /// A stretched ball: `radii` is `(rx, ry, rz)`; `center` is a block
+    /// position (fractions allowed).
+    fn ellipsoid(
+        &mut self,
+        py: Python<'_>,
+        center: &Bound<'_, PyAny>,
+        radii: &Bound<'_, PyAny>,
+        pattern: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.ellipsoid";
+        let c =
+            crate::geom::dvec3(center, "center").map_err(|e| with_call(py, CALL, "center", e))?;
+        let r: DVec3 =
+            crate::geom::dvec3(radii, "radii").map_err(|e| with_call(py, CALL, "radii", e))?;
+        for v in r.to_array() {
+            extent(v, "every radius").map_err(|e| with_call(py, CALL, "radii", e))?;
+        }
+        let shape = Ellipsoid {
+            center: c + 0.5,
+            radii: r,
+        };
+        let pattern = to_pattern(pattern, "World.ellipsoid(pattern)")?;
+        too_big(&shape, CALL)?;
+        py.detach(|| self.inner.fill(&shape, &pattern));
+        Ok(())
+    }
+
+    /// A round column from block `base`, `length` blocks long along `axis`
+    /// (`"x"`, `"y"` or `"z"`; negative `length` goes the other way).
+    #[pyo3(signature = (base, radius, length, pattern, axis="y"))]
+    fn cylinder(
+        &mut self,
+        py: Python<'_>,
+        base: &Bound<'_, PyAny>,
+        radius: f64,
+        length: i32,
+        pattern: &Bound<'_, PyAny>,
+        axis: &str,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.cylinder";
+        let shape = Cylinder {
+            base: ivec3(base, "base").map_err(|e| with_call(py, CALL, "base", e))?,
+            axis: parse_axis(axis).map_err(|e| with_call(py, CALL, "axis", e))?,
+            radius,
+            length,
+        };
+        extent(radius, "radius").map_err(|e| with_call(py, CALL, "radius", e))?;
+        check_length(length).map_err(|e| with_call(py, CALL, "length", e))?;
+        let pattern = to_pattern(pattern, "World.cylinder(pattern)")?;
+        too_big(&shape, CALL)?;
+        py.detach(|| self.inner.fill(&shape, &pattern));
+        Ok(())
+    }
+
+    /// A flat polygon extruded between `y0` and `y1` (both included);
+    /// `points` are `(x, z)` corners, see `Polygon`.
+    #[pyo3(signature = (points, y0, y1, pattern))]
+    fn polygon(
+        &mut self,
+        py: Python<'_>,
+        points: &Bound<'_, PyAny>,
+        y0: i64,
+        y1: i64,
+        pattern: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let shape = crate::shapes::prism(points, y0, y1)
+            .map_err(|e| with_call(py, "World.polygon", "points", e))?;
+        let pattern = to_pattern(pattern, "World.polygon(pattern)")?;
+        too_big(&shape, "World.polygon")?;
+        py.detach(|| self.inner.fill(&shape, &pattern));
+        Ok(())
+    }
+
+    /// A straight line of blocks from `a` to `b`, both included.
+    fn line(
+        &mut self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+        pattern: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.line";
+        let (a, b) = (
+            ivec3(a, "a").map_err(|e| with_call(py, CALL, "a", e))?,
+            ivec3(b, "b").map_err(|e| with_call(py, CALL, "b", e))?,
+        );
+        let pattern = to_pattern(pattern, "World.line(pattern)")?;
+        let span = (b - a).abs().max_element() as u64;
+        if span > 50_000_000 {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}: the line is {span} blocks long; the limit is 50000000"
+            )));
+        }
+        py.detach(|| self.inner.line(a, b, &pattern));
+        Ok(())
+    }
+
+    /// Inside `shape` (every block built so far when it is `None`), every
+    /// `old` block becomes `new`, which can be a mix.
+    #[pyo3(signature = (old, new, shape=None))]
+    fn replace(
+        &mut self,
+        py: Python<'_>,
+        old: &Bound<'_, PyAny>,
+        new: &Bound<'_, PyAny>,
+        shape: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.replace";
+        let old = to_block(old, "World.replace(old)")?;
+        let new = to_pattern(new, "World.replace(new)")?;
+        let shape = match shape.filter(|s| !s.is_none()) {
+            Some(s) => to_shape(s, "shape").map_err(|e| with_call(py, CALL, "shape", e))?,
+            None => match self.inner.bounds() {
+                Some(b) => AnyShape::Box(Cuboid(b)),
+                None => return Ok(()),
+            },
+        };
+        too_big(&shape, CALL)?;
+        py.detach(|| self.inner.replace(&shape, old, &new));
+        Ok(())
+    }
+
+    /// Turns the blocks of `shape` into air; with no shape, empties the
+    /// whole world.
+    #[pyo3(signature = (shape=None))]
+    fn clear(&mut self, py: Python<'_>, shape: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        match shape.filter(|s| !s.is_none()) {
+            None => self.inner = World::new(),
+            Some(s) => {
+                let shape =
+                    to_shape(s, "shape").map_err(|e| with_call(py, "World.clear", "shape", e))?;
+                too_big(&shape, "World.clear")?;
+                py.detach(|| self.inner.clear(&shape));
+            }
+        }
+        Ok(())
+    }
+
+    /// A copy that shares memory with this world until either is edited.
+    fn copy(&self) -> PyWorld {
+        PyWorld {
+            inner: self.inner.clone(),
+            version: self.version,
+        }
+    }
+
+    /// Frees memory held by sections that are all air or keep stale palettes.
+    fn compact(&mut self, py: Python<'_>) {
+        py.detach(|| self.inner.compact());
+    }
+
+    /// The box around everything built, or `None` for an empty world.
+    #[getter]
+    fn bounds(&self, py: Python<'_>) -> Option<PyBox> {
+        py.detach(|| self.inner.bounds()).map(PyBox)
+    }
+
+    /// Number of non-air blocks.
+    fn __len__(&self, py: Python<'_>) -> usize {
+        py.detach(|| self.inner.total_blocks()) as usize
+    }
+
+    /// How many blocks of `block` there are (all non-air blocks if omitted).
+    #[pyo3(signature = (block=None))]
+    fn count(&self, py: Python<'_>, block: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+        let Some(block) = block else {
+            return Ok(py.detach(|| self.inner.total_blocks()));
+        };
+        let id = to_block(block, "World.count(block)")?;
+        let counts = py.detach(|| self.inner.counts());
+        Ok(counts.iter().find(|(b, _)| *b == id).map_or(0, |(_, n)| *n))
+    }
+
+    /// The bill of materials: `[(name, count), ...]`, most used first.
+    fn materials(&self, py: Python<'_>) -> Vec<(String, u64)> {
+        py.detach(|| self.inner.counts())
+            .into_iter()
+            .map(|(b, n)| (b.name().to_string(), n))
+            .collect()
+    }
+
+    /// Size and memory of the build.
+    fn stats(&self, py: Python<'_>) -> PyStats {
+        let (bounds, blocks, counts) = py.detach(|| {
+            (
+                self.inner.bounds(),
+                self.inner.total_blocks(),
+                self.inner.counts(),
+            )
+        });
+        PyStats {
+            bounds: bounds.map(PyBox),
+            blocks,
+            kinds: counts.len(),
+            sections: self.inner.section_count(),
+            memory_bytes: self.inner.memory_bytes(),
+        }
+    }
+
+    /// Writes the build to a `.litematic` or `.schem` file (the extension
+    /// picks the format) and returns a `SaveSummary`.
+    ///
+    /// `path` may be left out when the script runs under
+    /// `cantera run script.py -o out.litematic`. `version` overrides the
+    /// world's Minecraft version; `region` saves only that part (a `Box` or
+    /// two corners) instead of everything. An existing file is replaced, and
+    /// only once the new one is complete.
+    #[pyo3(signature = (path=None, version=None, region=None))]
+    fn save(
+        &self,
+        py: Python<'_>,
+        path: Option<PathBuf>,
+        version: Option<&str>,
+        region: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PySaveSummary> {
+        const CALL: &str = "World.save";
+        let path = match path {
+            Some(p) => p,
+            None => std::env::var_os(ENV_OUTPUT)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "{CALL}(path): no file given; pass one, e.g. w.save(\"build.litematic\"), or run the script with `cantera run script.py -o build.litematic`"
+                    ))
+                })?,
+        };
+        let mc = match version {
+            Some(v) => version_named(v, "World.save(version)")?,
+            None => self.version,
+        };
+        let region = match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => None,
+        };
+        if let Some(r) = &region {
+            if volume(r) > u128::from(u64::MAX / 2) {
+                return Err(PyValueError::new_err(format!(
+                    "{CALL}(region): the region is too large to save ({} blocks)",
+                    volume(r)
+                )));
+            }
+        }
+        let report = CollectReport::default();
+        let summary = py
+            .detach(|| self.inner.save(&path, mc, region, &report))
+            .map_err(|e| from_core(&format!("{CALL}({})", path.display()), e))?;
+        let warnings: Vec<String> = report.warnings().iter().map(|w| w.to_string()).collect();
+        for w in &warnings {
+            PyErr::warn(
+                py,
+                &py.get_type::<CanteraWarning>(),
+                &std::ffi::CString::new(w.as_str()).unwrap_or_default(),
+                1,
+            )?;
+        }
+        Ok(PySaveSummary {
+            path: path.display().to_string(),
+            region: PyBox(summary.region),
+            blocks: summary.total_blocks,
+            counts: summary.counts,
+            warnings,
+            version: mc.name,
+        })
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> String {
+        match py.detach(|| (self.inner.bounds(), self.inner.total_blocks())) {
+            (Some(b), n) => format!(
+                "World(version='{}', blocks={n}, bounds=Box(({}, {}, {}), ({}, {}, {})))",
+                self.version.name, b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z
+            ),
+            (None, _) => format!("World(version='{}', empty)", self.version.name),
+        }
+    }
+}
+
+/// What `World.stats()` reports.
+#[pyclass(frozen, name = "Stats", module = "cantera", get_all)]
+pub struct PyStats {
+    /// Box around every block, or `None` when the world is empty.
+    bounds: Option<PyBox>,
+    /// Non-air blocks.
+    blocks: u64,
+    /// Different block states in use.
+    kinds: usize,
+    /// 16³ sections that exist in memory.
+    sections: usize,
+    /// Heap memory used, in bytes (an estimate).
+    memory_bytes: usize,
+}
+
+#[pymethods]
+impl PyStats {
+    fn __repr__(&self) -> String {
+        format!(
+            "Stats(blocks={}, kinds={}, sections={}, memory_bytes={}, bounds={})",
+            self.blocks,
+            self.kinds,
+            self.sections,
+            self.memory_bytes,
+            self.bounds
+                .as_ref()
+                .map_or("None".to_string(), |b| b.repr())
+        )
+    }
+}
+
+/// What `World.save()` wrote.
+#[pyclass(frozen, name = "SaveSummary", module = "cantera", get_all)]
+pub struct PySaveSummary {
+    /// The file written.
+    path: String,
+    /// The region saved.
+    region: PyBox,
+    /// Non-air blocks in the file.
+    blocks: u64,
+    /// `[(block name, count), ...]`, most used first.
+    counts: Vec<(String, u64)>,
+    /// Problems that did not stop the save (also issued as `CanteraWarning`).
+    warnings: Vec<String>,
+    /// Minecraft version the file was written for.
+    version: &'static str,
+}
+
+#[pymethods]
+impl PySaveSummary {
+    fn __repr__(&self) -> String {
+        format!(
+            "SaveSummary(path={:?}, blocks={}, region={}, version='{}', warnings={})",
+            self.path,
+            self.blocks,
+            self.region.repr(),
+            self.version,
+            self.warnings.len()
+        )
+    }
+}

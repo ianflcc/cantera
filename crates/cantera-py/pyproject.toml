@@ -1,0 +1,32 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+# `cantera` on PyPI is a chemistry package, so the distribution is cantera-mc;
+# the import name stays `cantera`.
+name = "cantera-mc"
+description = "Build huge Minecraft structures from Python: fast, sparse, parallel. Writes .litematic and .schem."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT OR Apache-2.0" }
+dynamic = ["version"]
+keywords = ["minecraft", "litematica", "schematic", "worldedit", "procedural-generation"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+numpy = ["numpy>=1.21"]
+test = ["pytest>=7"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "cantera._cantera"
+features = ["extension-module"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
