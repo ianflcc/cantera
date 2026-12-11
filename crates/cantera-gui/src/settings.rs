@@ -235,7 +235,10 @@ mod tests {
     fn game_version_comes_from_the_first_jar() {
         let dir = tempfile::tempdir().unwrap();
         let jar = fake_jar(dir.path());
-        assert_eq!(game_version(&[jar.clone()]).unwrap().name, "1.21.4");
+        assert_eq!(
+            game_version(std::slice::from_ref(&jar)).unwrap().name,
+            "1.21.4"
+        );
         assert!(game_version(&[]).is_none());
         assert!(game_version(&[dir.path().join("nope.jar"), jar]).is_none());
     }
