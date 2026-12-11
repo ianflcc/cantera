@@ -7,7 +7,7 @@ use crate::blockstate::{is_air, join};
 use crate::error::{CanteraError, Result};
 use crate::grid::{check_size, BlockGrid};
 use fastnbt::{ByteArray, LongArray};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use glam::{IVec3, UVec3};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -42,7 +42,7 @@ pub fn read_file(path: &Path) -> Result<Imported> {
         return Err(CanteraError::UnsupportedFormat(ext));
     }
     let mut raw = Vec::new();
-    GzDecoder::new(std::fs::File::open(path)?)
+    MultiGzDecoder::new(std::fs::File::open(path)?)
         .read_to_end(&mut raw)
         .map_err(|_| bad("not a gzipped NBT file"))?;
     if ext == "schem" {
@@ -366,6 +366,26 @@ mod tests {
         assert_eq!(got.grid, grid());
         assert_eq!(got.data_version, Some(4671));
         assert_eq!(got.block_entities, 0);
+    }
+
+    #[test]
+    fn import_reads_multi_member_gzip() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let mut buf = Vec::new();
+        write_schem(&grid(), 4671, &mut buf).unwrap();
+        let raw = ungzip(&buf);
+        // Parallel writers emit one gzip member per block of data.
+        let mut multi = Vec::new();
+        for half in raw.chunks(raw.len().div_ceil(2)) {
+            let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+            gz.write_all(half).unwrap();
+            multi.extend(gz.finish().unwrap());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("multi.schem");
+        std::fs::write(&path, multi).unwrap();
+        assert_eq!(read_file(&path).unwrap().grid, grid());
     }
 
     #[test]

@@ -5,7 +5,11 @@
 mod block;
 mod geom;
 mod grid;
+#[allow(dead_code)] // used by the exporters (next task)
+mod nbt;
 mod ops;
+#[allow(dead_code)] // used by the exporters (next task)
+mod pargz;
 mod pattern;
 mod section;
 mod shape;

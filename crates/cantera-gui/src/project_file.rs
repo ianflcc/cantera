@@ -3,7 +3,7 @@
 //! `[x, y, z, index into palette]`.
 
 use cantera_core::{CanteraError, EditedGrid, GridParams, ModelParams, Result};
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use flate2::{read::MultiGzDecoder, write::GzEncoder, Compression};
 use glam::UVec3;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -85,7 +85,7 @@ pub fn write(file: &ProjectFile, path: &Path) -> Result<()> {
 
 pub fn read(path: &Path) -> Result<ProjectFile> {
     let mut json = Vec::new();
-    GzDecoder::new(std::fs::File::open(path)?)
+    MultiGzDecoder::new(std::fs::File::open(path)?)
         .read_to_end(&mut json)
         .map_err(|_| bad("not a cantera project file"))?;
     let file: ProjectFile = serde_json::from_slice(&json).map_err(|e| bad(e.to_string()))?;

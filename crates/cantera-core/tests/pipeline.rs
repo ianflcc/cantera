@@ -70,7 +70,7 @@ fn options(dir: &Path, input: PathBuf, output: &str) -> ConvertOptions {
 
 fn ungzip(path: &Path) -> Vec<u8> {
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap())
+    flate2::read::MultiGzDecoder::new(std::fs::File::open(path).unwrap())
         .read_to_end(&mut out)
         .unwrap();
     out

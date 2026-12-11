@@ -726,6 +726,7 @@ dependencies = [
  "glam",
  "rayon",
  "rustc-hash 2.1.4",
+ "serde",
  "strsim",
  "tempfile",
 ]
