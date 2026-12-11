@@ -57,6 +57,14 @@ impl Section {
         (x + z * SIDE + y * SIDE * SIDE) as usize
     }
 
+    /// Palette index of cell `i` (always 0 for a uniform section).
+    pub(crate) fn palette_index(&self, i: usize) -> usize {
+        match self {
+            Section::Uniform(_) => 0,
+            Section::Paletted { bits, data, .. } => read(data, *bits, i),
+        }
+    }
+
     pub(crate) fn get(&self, i: usize) -> BlockId {
         match self {
             Section::Uniform(b) => *b,
@@ -179,6 +187,7 @@ impl Section {
 
     /// Every `from` cell becomes `to`. Only the palette changes, unless `to`
     /// is already in it; then the two entries merge.
+    #[allow(dead_code)] // first used by World::replace
     pub(crate) fn replace_all(&mut self, from: BlockId, to: BlockId) {
         if from == to {
             return;

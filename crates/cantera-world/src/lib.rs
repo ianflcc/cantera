@@ -3,8 +3,11 @@
 //! without ever building the dense block array.
 
 mod block;
-#[allow(dead_code)] // used by World (next task)
+mod geom;
 mod section;
+mod world;
 
 pub use block::BlockId;
 pub use cantera_core::{CanteraError, Result};
+pub use geom::IBox;
+pub use world::World;
