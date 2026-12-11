@@ -168,6 +168,28 @@ impl Project {
         cells
     }
 
+    /// Every cell showing `from` becomes `to`, as one undoable edit.
+    pub fn replace(&mut self, from: &str, to: &str) -> Vec<UVec3> {
+        let Some(grid) = self.edited.as_mut() else {
+            return Vec::new();
+        };
+        let e = grid.plan_replace(from, to);
+        self.edit(e)
+    }
+
+    /// Removes a block from the palette (not an edit). `true` when the
+    /// settings changed and a new conversion is needed.
+    pub fn exclude(&mut self, id: &str) -> bool {
+        self.grid.exclude.insert(id.to_string())
+    }
+
+    /// Puts every excluded block back; `true` when something changed.
+    pub fn include_all(&mut self) -> bool {
+        let changed = !self.grid.exclude.is_empty();
+        self.grid.exclude.clear();
+        changed
+    }
+
     /// Writes the edited grid; the format comes from the extension.
     pub fn export(&mut self, path: &Path) -> cantera_core::Result<()> {
         let (Some(grid), Some(mc)) = (self.edited.as_ref(), self.mc) else {
@@ -192,6 +214,24 @@ pub fn error_message(e: &CanteraError) -> Option<String> {
         e.to_string()
             .replace("--size, --height or --scale", "the size, height or scale"),
     )
+}
+
+const SEARCH_LIMIT: usize = 50;
+
+/// Table blocks whose id (without namespace) contains `query`, ignoring
+/// case, in table order.
+pub fn search_blocks<'a>(table: &'a BlockTable, query: &str) -> Vec<&'a str> {
+    let query = query.trim().to_lowercase();
+    table
+        .blocks
+        .iter()
+        .map(|b| b.id.as_str())
+        .filter(|id| {
+            let name = id.split_once(':').map_or(*id, |(_, n)| n);
+            name.to_lowercase().contains(&query)
+        })
+        .take(SEARCH_LIMIT)
+        .collect()
 }
 
 /// The materials list for the clipboard: one `id count` line per block.
@@ -353,6 +393,55 @@ mod tests {
         assert_eq!(
             p.notices,
             ["edited block minecraft:gold_block is not in the current palette; kept as is"]
+        );
+    }
+
+    #[test]
+    fn replace_is_one_undoable_edit() {
+        let mut p = project_with(solid(3, STONE));
+        let cells = p.replace(STONE, DIRT);
+        assert_eq!(cells.len(), 27);
+        assert_eq!(
+            p.edited.as_ref().unwrap().counts(),
+            [(DIRT.to_string(), 27)]
+        );
+        assert_eq!(p.history.len(), 1);
+        p.undo();
+        assert_eq!(
+            p.edited.as_ref().unwrap().counts(),
+            [(STONE.to_string(), 27)]
+        );
+    }
+
+    #[test]
+    fn replace_with_same_block_is_noop() {
+        let mut p = project_with(solid(2, STONE));
+        assert!(p.replace(STONE, STONE).is_empty());
+        assert!(p.history.is_empty());
+        assert!(!p.unsaved);
+    }
+
+    #[test]
+    fn exclude_updates_grid_params_once() {
+        let mut p = project_with(solid(2, STONE));
+        assert!(p.exclude(STONE));
+        assert!(!p.exclude(STONE));
+        assert!(p.grid.exclude.contains(STONE));
+        assert!(p.include_all());
+        assert!(!p.include_all());
+        assert!(p.grid.exclude.is_empty());
+    }
+
+    #[test]
+    fn search_blocks_matches_substring() {
+        let dir = tempfile::tempdir().unwrap();
+        let table = BlockTable::load(&crate::test_support::write_wool_table(dir.path())).unwrap();
+        assert_eq!(search_blocks(&table, "wool").len(), 16);
+        assert_eq!(search_blocks(&table, "RED"), ["minecraft:red_wool"]);
+        assert_eq!(search_blocks(&table, "").len(), 17);
+        assert!(
+            search_blocks(&table, "minecraft").is_empty(),
+            "namespace is not searched"
         );
     }
 

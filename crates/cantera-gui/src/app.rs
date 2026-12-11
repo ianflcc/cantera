@@ -2,10 +2,10 @@
 //! `state`, `jobs` and `view`; this file only wires them to egui.
 
 use crate::jobs::{Debouncer, Event, Job, Output, Worker};
-use crate::state::{error_message, materials_text, Applied, Project};
+use crate::state::{error_message, materials_text, search_blocks, Applied, Project};
 use crate::view::atlas::{block_keys, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
-use crate::view::mesher::{mesh_all, Quad};
+use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, Quad};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use cantera_core::{
     format_count, version, BlockFaces, FillMode, GridParams, ModelParams, PaletteSource, SizeSpec,
@@ -65,6 +65,9 @@ pub struct CanteraApp {
     preview_limited: bool,
     show_warnings: bool,
     highlight: u32,
+    selected: Option<String>,
+    replace_from: Option<String>,
+    replace_query: String,
     jars: Vec<PathBuf>,
     packs: Vec<PathBuf>,
     size_mode: SizeMode,
@@ -128,6 +131,9 @@ impl CanteraApp {
             preview_limited: false,
             show_warnings: false,
             highlight: NO_HIGHLIGHT,
+            selected: None,
+            replace_from: None,
+            replace_query: String::new(),
             jars: Vec::new(),
             packs: Vec::new(),
             size_mode: SizeMode::Size,
@@ -381,6 +387,20 @@ impl CanteraApp {
                     self.export_dialog();
                 }
             });
+            ui.menu_button("Edit", |ui| {
+                if ui
+                    .add_enabled(
+                        !self.project.history.is_empty(),
+                        egui::Button::new("Undo (Ctrl+Z)"),
+                    )
+                    .clicked()
+                {
+                    self.undo();
+                }
+                if ui.button("Redo (Ctrl+Y)").clicked() {
+                    self.redo();
+                }
+            });
             ui.menu_button("View", |ui| {
                 if ui.button("Frame model (F)").clicked() {
                     self.frame();
@@ -419,6 +439,16 @@ impl CanteraApp {
                 self.project.error = error_message(&e);
             }
         }
+    }
+
+    fn undo(&mut self) {
+        let cells = self.project.undo();
+        self.remesh_cells(&cells);
+    }
+
+    fn redo(&mut self) {
+        let cells = self.project.redo();
+        self.remesh_cells(&cells);
     }
 
     fn frame(&mut self) {
@@ -606,7 +636,45 @@ impl CanteraApp {
         if ui.button("Copy list").clicked() {
             ui.ctx().copy_text(materials_text(&counts));
         }
+        let excluded = self.project.grid.exclude.len();
+        if excluded > 0 {
+            ui.horizontal(|ui| {
+                ui.weak(format!("Excluded from the palette: {excluded}"));
+                if ui.small_button("Restore").clicked() && self.project.include_all() {
+                    self.request_convert(false);
+                }
+            });
+        }
         ui.separator();
+        if let Some(id) = self.selected.clone() {
+            ui.label(format!("Selected: {}", short_id(&id)));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Replace…").clicked() {
+                    self.replace_from = Some(id.clone());
+                    self.replace_query.clear();
+                }
+                if ui
+                    .button("Exclude")
+                    .on_hover_text("Remove from the palette and match again")
+                    .clicked()
+                    && self.project.exclude(&id)
+                {
+                    self.selected = None;
+                    self.request_convert(false);
+                }
+                let r = self.block_ref(&id);
+                let on = r.is_some() && r == Some(self.highlight);
+                if ui.selectable_label(on, "Highlight").clicked() {
+                    self.highlight = if on {
+                        NO_HIGHLIGHT
+                    } else {
+                        r.unwrap_or(NO_HIGHLIGHT)
+                    };
+                }
+            });
+            ui.separator();
+        }
+        let mut clicked = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("materials")
                 .num_columns(3)
@@ -616,12 +684,87 @@ impl CanteraApp {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
                         self.paint_swatch(ui, rect, id);
-                        ui.label(short_id(id));
+                        let selected = self.selected.as_deref() == Some(id.as_str());
+                        if ui.selectable_label(selected, short_id(id)).clicked() {
+                            clicked = Some(id.clone());
+                        }
                         ui.weak(format_count(*n));
                         ui.end_row();
                     }
                 });
         });
+        if let Some(id) = clicked {
+            self.select_material(id);
+        }
+    }
+
+    fn select_material(&mut self, id: String) {
+        self.selected = Some(id);
+    }
+
+    fn block_ref(&self, id: &str) -> Option<u32> {
+        let grid = self.project.edited.as_ref()?;
+        grid.names().iter().position(|n| n == id).map(|i| i as u32)
+    }
+
+    /// Re-meshes only the chunks around `cells` (after an edit).
+    fn remesh_cells(&mut self, cells: &[UVec3]) {
+        if cells.is_empty() {
+            return;
+        }
+        let names = self.project.edited.as_ref().map_or(0, |g| g.names().len());
+        if self.uvs.len() < names {
+            self.refresh_uvs();
+        }
+        let Some(grid) = &self.project.edited else {
+            return;
+        };
+        for chunk in dirty_chunks(grid.size(), cells.iter().copied()) {
+            let quads = mesh_chunk(grid, chunk);
+            if quads.is_empty() {
+                self.chunks.remove(&chunk);
+            } else {
+                self.chunks.insert(chunk, quads);
+            }
+        }
+        self.upload_all();
+    }
+
+    fn replace_window(&mut self, ctx: &egui::Context) {
+        let Some(from) = self.replace_from.clone() else {
+            return;
+        };
+        let Some(table) = self.project.table.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut chosen = None;
+        egui::Window::new(format!("Replace {}", short_id(&from)))
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label("Replace with:");
+                ui.text_edit_singleline(&mut self.replace_query)
+                    .request_focus();
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for id in search_blocks(&table, &self.replace_query) {
+                            if ui.selectable_label(false, short_id(id)).clicked() {
+                                chosen = Some(id.to_string());
+                            }
+                        }
+                    });
+            });
+        if let Some(to) = chosen {
+            let cells = self.project.replace(&from, &to);
+            self.remesh_cells(&cells);
+            self.selected = Some(to);
+            open = false;
+        }
+        if !open {
+            self.replace_from = None;
+        }
     }
 
     /// Top face of a block, from the atlas.
@@ -800,6 +943,18 @@ impl CanteraApp {
         if ctx.input(|i| i.key_pressed(egui::Key::F)) {
             self.frame();
         }
+        let undo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
+        let redo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
+        let redo_shift = egui::KeyboardShortcut::new(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::Z,
+        );
+        // Most specific first: Ctrl+Shift+Z must not be read as Ctrl+Z.
+        if ctx.input_mut(|i| i.consume_shortcut(&redo_shift) || i.consume_shortcut(&redo)) {
+            self.redo();
+        } else if ctx.input_mut(|i| i.consume_shortcut(&undo)) {
+            self.undo();
+        }
     }
 }
 
@@ -828,6 +983,7 @@ impl eframe::App for CanteraApp {
         });
 
         self.warnings_window(&ctx);
+        self.replace_window(&ctx);
         self.confirm_modal(&ctx);
     }
 }
