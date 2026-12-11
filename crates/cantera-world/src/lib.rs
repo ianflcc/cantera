@@ -4,6 +4,7 @@
 
 mod block;
 mod geom;
+mod grid;
 mod ops;
 mod pattern;
 mod section;

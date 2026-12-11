@@ -25,6 +25,8 @@ pub enum CanteraError {
         reason: String,
         suggestion: Option<String>,
     },
+    #[error("{count} distinct block states; a schematic holds at most 65535")]
+    TooManyBlockStates { count: usize },
     #[error("invalid pattern: {0}")]
     InvalidPattern(String),
     #[error("color table error: {0}")]

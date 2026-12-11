@@ -56,7 +56,6 @@ fn canonical(id: &str) -> String {
 
 /// Interns `id` after canonicalizing it, without checking the registry:
 /// for ids read from existing files, which may come from mods.
-#[allow(dead_code)] // first used by the BlockGrid bridge
 pub(crate) fn intern_unchecked(id: &str) -> BlockId {
     intern_canonical(&canonical(id))
 }
