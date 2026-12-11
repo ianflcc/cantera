@@ -1,6 +1,6 @@
 # cantera GUI — Diseño
 
-> Estado: **implementado (tareas 1–17 del plan); aceptación automática hecha; falta cargar el resultado dentro del juego (Ian)** (`docs/superpowers/plans/2026-12-10-cantera-gui.md`). G9–G18 se decidieron al escribir el plan.
+> Estado: **implementado y aceptado** (tareas 1–17 del plan; aceptación automática y dentro del juego hecha el 2026-12-10). (`docs/superpowers/plans/2026-12-10-cantera-gui.md`). G9–G18 se decidieron al escribir el plan.
 > Fecha: 2026-12-10. Continúa el diseño de la v1 (`2026-12-10-cantera-design.md`), que dejó la GUI "para después reutilizando la misma librería".
 > Origen: la petición de "iniciar la interfaz gráfica" llegó por otra sesión de Claude; Ian la confirmó y respondió las preguntas de diseño de abajo.
 
@@ -236,7 +236,7 @@ Cada hito deja algo utilizable y probado; el plan de implementación seguirá es
 
 ## Aceptación GUI
 
-Estado a 2026-12-10: **verificación automática y en la app hecha; la carga dentro de Minecraft queda pendiente de Ian** (no se puede iniciar sesión en el launcher ni jugar sin supervisión; WorldEdit no está instalado, Litematica sí, en el perfil Fabric 1.21.11).
+Estado a 2026-12-10: **hecha**, automática, en la app y dentro de Minecraft 1.21.11 (perfil Fabric de Ian, con su permiso; se instaló WorldEdit 7.4.2 para Fabric desde Modrinth, sha512 verificado, en `.minecraft/mods`).
 
 ### Verificación automática (hecha)
 
@@ -254,13 +254,15 @@ Estado a 2026-12-10: **verificación automática y en la app hecha; la carga den
   - los recuentos por bloque coinciden con el panel Materials.
 - Rendimiento (riesgo 2): `local/stress/sphere.obj` (4,7 MB) a 256 de lado (256³ ≈ 16,7 M celdas, 271 152 bloques) se convierte y se dibuja en menos de 15 s sin bloquear la ventana; el tope de 12 M caras no se alcanza.
 
-### Aceptación dentro del juego (pendiente, Ian)
+### Aceptación dentro del juego (hecha)
+
+Mundo nuevo `cantera-test` (creativo, superflat, sin estructuras) en 1.21.11 con Fabric, WorldEdit 7.4.2 y Litematica 0.26.16, manejado por script (teclado y ratón) y comprobado con capturas y con el registro del juego.
 
 | # | Caso | Resultado |
 |---|---|---|
-| 1 | Abrir 2–3 modelos reales (Sketchfab); la vista previa con texturas se parece a lo que luego se ve en el juego | pendiente |
-| 2 | `local/gui-accept/house_edit.litematic` (con ediciones a mano) en Litematica 1.21.11 | pendiente |
-| 3 | `.schem` exportado tras editar, con WorldEdit (`//schem load` + `//paste`) | pendiente (WorldEdit no instalado) |
+| 1 | Modelos reales con texturas: la vista previa se reconoce | **OK.** Como Sketchfab pide iniciar sesión, se usaron modelos glTF reales y públicos de Khronos (`Duck`, `Avocado`, `DamagedHelmet`, en `local/real/`, no versionados) con las texturas del `.jar` de Fabric 26.2: pato amarillo con pico naranja y ojo negro, aguacate partido con hueso, casco con visera verdiazulada (`deepslate_diamond_ore`). Lo que se ve es lo que se exporta (caso 2–3 y verificación independiente de arriba). |
+| 2 | `house_edit.schem` (con ediciones a mano) en WorldEdit | **OK.** `//schem load house_edit.schem` + `//paste` → "203904 blocks affected" (= volumen). `/execute if block` en el mundo: las 2 celdas quitadas en la app son aire, la puesta es `cut_sandstone`, una vecina sigue siendo `cut_sandstone`; un control con el bloque equivocado da "Test failed". El hueco de la pared se ve en el juego. En WorldEdit 7.4 el nombre lleva la extensión (`house_edit.schem`). |
+| 3 | `house_edit.litematic` en Litematica | **OK.** Metadatos: 19 330 bloques, volumen 203 904, 64×59×54, Litematic Version 7; "successfully loaded" y "Placement created". La **Material List** de Litematica coincide bloque a bloque con el panel Materials de la app (cut_sandstone 8 257, chiseled_copper 8 183, fletching_table 998, …, total 19 330). Aviso esperado "Schematic is from a future version of Minecraft: '4903' > '4671'" porque se exportó para 26.2 (la versión por defecto) y el juego es 1.21.11; eligiendo "Minecraft version: 1.21.11" en la app no aparece. |
 
 ## 8. Fuera de alcance
 
