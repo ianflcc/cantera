@@ -24,6 +24,25 @@ pub struct Settings {
     pub first_run_done: bool,
 }
 
+/// Remembers what was last written, so settings are saved as soon as they
+/// change (not only on a clean exit).
+#[derive(Default)]
+pub struct Autosave {
+    last: Option<Settings>,
+}
+
+impl Autosave {
+    /// `true` when `now` differs from what was last saved; it then counts as
+    /// saved.
+    pub fn changed(&mut self, now: &Settings) -> bool {
+        if self.last.as_ref() == Some(now) {
+            return false;
+        }
+        self.last = Some(now.clone());
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JarCandidate {
     pub path: PathBuf,
@@ -241,6 +260,17 @@ mod tests {
         );
         assert!(game_version(&[]).is_none());
         assert!(game_version(&[dir.path().join("nope.jar"), jar]).is_none());
+    }
+
+    #[test]
+    fn autosave_reports_each_change_once() {
+        let mut a = Autosave::default();
+        let mut s = Settings::default();
+        assert!(a.changed(&s), "first look saves");
+        assert!(!a.changed(&s));
+        s.first_run_done = true;
+        assert!(a.changed(&s));
+        assert!(!a.changed(&s));
     }
 
     #[test]

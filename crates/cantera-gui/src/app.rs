@@ -3,8 +3,8 @@
 
 use crate::jobs::{Debouncer, Event, Job, Output, Worker};
 use crate::settings::{
-    default_minecraft_dirs, find_jars_last_played_first, game_version, JarCandidate, Settings,
-    STORAGE_KEY,
+    default_minecraft_dirs, find_jars_last_played_first, game_version, Autosave, JarCandidate,
+    Settings, STORAGE_KEY,
 };
 use crate::state::{error_message, filter_counts, materials_text, search_blocks, Applied, Project};
 use crate::tools::{apply_tool, outline_cell, Tool, ToolAction};
@@ -85,6 +85,7 @@ pub struct CanteraApp {
     game: Option<&'static version::McVersion>,
     last_dir: Option<PathBuf>,
     first_run_done: bool,
+    autosave: Autosave,
     first_run: Option<Vec<(JarCandidate, bool)>>,
     show_settings: bool,
     settings_error: Option<String>,
@@ -169,6 +170,7 @@ impl CanteraApp {
             game: game_version(&settings.jars),
             last_dir: settings.last_dir.clone(),
             first_run_done: settings.first_run_done,
+            autosave: Autosave::default(),
             first_run: None,
             show_settings: false,
             settings_error: None,
@@ -1430,8 +1432,16 @@ impl eframe::App for CanteraApp {
         eframe::set_value(storage, STORAGE_KEY, &self.settings());
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let settings = self.settings();
+        if self.autosave.changed(&settings) {
+            if let Some(storage) = frame.storage_mut() {
+                eframe::set_value(storage, STORAGE_KEY, &settings);
+                // Writes on eframe's own thread; a crash right after keeps it.
+                storage.flush();
+            }
+        }
         self.handle_events(&ctx);
         self.dropped_files(&ctx);
         self.shortcuts(&ctx);
