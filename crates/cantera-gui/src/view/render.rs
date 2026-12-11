@@ -110,6 +110,69 @@ struct ChunkBuffers {
     faces: u64,
 }
 
+/// Triangles of the original model drawn at most (more are skipped evenly).
+pub const MAX_OVERLAY_TRIANGLES: usize = 1_000_000;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct OverlayVertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+/// Flat-shaded vertices for `triangles`, keeping every n-th one when there
+/// are more than `max`.
+pub fn overlay_vertices(triangles: &[[Vec3; 3]], max: usize) -> Vec<OverlayVertex> {
+    let step = triangles.len().div_ceil(max.max(1)).max(1);
+    triangles
+        .iter()
+        .step_by(step)
+        .flat_map(|t| {
+            let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+            t.map(|p| OverlayVertex {
+                pos: p.into(),
+                normal: normal.into(),
+            })
+        })
+        .collect()
+}
+
+const OVERLAY_SHADER: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    highlight: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+};
+
+@vertex
+fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>) -> VOut {
+    var out: VOut;
+    out.pos = u.view_proj * vec4<f32>(pos, 1.0);
+    out.normal = normal;
+    return out;
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    let light = normalize(vec3<f32>(0.4, 0.9, 0.3));
+    let shade = 0.45 + 0.55 * abs(dot(normalize(in.normal), light));
+    let c = vec3<f32>(0.25, 0.6, 1.0) * shade;
+    return vec4<f32>(OUTPUT, 0.4);
+}
+"#;
+
 const SHADER: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
@@ -157,6 +220,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 /// GPU state of the preview, kept in egui-wgpu's callback resources.
 pub struct SceneResources {
     pipeline: wgpu::RenderPipeline,
+    overlay_pipeline: wgpu::RenderPipeline,
+    overlay: Option<(wgpu::Buffer, u32)>,
     uniforms: wgpu::Buffer,
     uniform_group: wgpu::BindGroup,
     atlas_layout: wgpu::BindGroupLayout,
@@ -254,6 +319,50 @@ impl SceneResources {
             multiview_mask: None,
             cache: None,
         });
+        let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cantera overlay"),
+            source: wgpu::ShaderSource::Wgsl(OVERLAY_SHADER.replace("OUTPUT", output).into()),
+        });
+        let overlay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cantera overlay"),
+            bind_group_layouts: &[Some(&uniform_layout)],
+            immediate_size: 0,
+        });
+        let overlay_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cantera overlay"),
+            layout: Some(&overlay_layout),
+            vertex: wgpu::VertexState {
+                module: &overlay_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<OverlayVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &overlay_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: rs.target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cantera uniforms"),
             size: std::mem::size_of::<Uniforms>() as u64,
@@ -270,6 +379,8 @@ impl SceneResources {
         });
         SceneResources {
             pipeline,
+            overlay_pipeline,
+            overlay: None,
             uniforms,
             uniform_group,
             atlas_layout,
@@ -389,6 +500,21 @@ impl SceneResources {
         true
     }
 
+    /// Sets (or, with `None`, removes) the model drawn over the blocks.
+    pub fn set_overlay(&mut self, device: &wgpu::Device, triangles: Option<&[[Vec3; 3]]>) {
+        self.overlay = triangles
+            .map(|t| overlay_vertices(t, MAX_OVERLAY_TRIANGLES))
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("cantera overlay"),
+                    contents: bytemuck::cast_slice(&v),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buffer, v.len() as u32)
+            });
+    }
+
     pub fn clear_chunks(&mut self) {
         self.chunks.clear();
         self.faces = 0;
@@ -403,6 +529,8 @@ impl SceneResources {
 pub struct SceneCallback {
     pub view_proj: Mat4,
     pub highlight: u32,
+    /// Draw the original model over the blocks.
+    pub show_overlay: bool,
 }
 
 impl egui_wgpu::CallbackTrait for SceneCallback {
@@ -445,6 +573,12 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..chunk.index_count, 0, 0..1);
         }
+        if let (true, Some((vertices, count))) = (self.show_overlay, &scene.overlay) {
+            pass.set_pipeline(&scene.overlay_pipeline);
+            pass.set_bind_group(0, &scene.uniform_group, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.draw(0..*count, 0..1);
+        }
     }
 }
 
@@ -465,6 +599,49 @@ mod tests {
             .validate(&module)
             .expect("validates");
         }
+    }
+
+    #[test]
+    fn overlay_shader_is_valid_wgsl() {
+        use wgpu::naga;
+        for output in ["c", "to_linear(c)"] {
+            let source = OVERLAY_SHADER.replace("OUTPUT", output);
+            let module = naga::front::wgsl::parse_str(&source).expect("parses");
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .expect("validates");
+        }
+    }
+
+    #[test]
+    fn overlay_vertices_are_flat_shaded_triangles() {
+        let t = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let v = overlay_vertices(&[t], 10);
+        assert_eq!(v.len(), 3);
+        assert!(v.iter().all(|v| v.normal == [0.0, 0.0, 1.0]));
+        assert_eq!(v[1].pos, [1.0, 0.0, 0.0]);
+        // A degenerate triangle has no normal but must not produce NaN.
+        let flat = overlay_vertices(&[[Vec3::ZERO; 3]], 10);
+        assert!(flat.iter().all(|v| v.normal == [0.0; 3]));
+    }
+
+    #[test]
+    fn overlay_keeps_at_most_the_limit_spread_evenly() {
+        let tris: Vec<[Vec3; 3]> = (0..10)
+            .map(|i| [Vec3::splat(i as f32), Vec3::X, Vec3::Y])
+            .collect();
+        let v = overlay_vertices(&tris, 4);
+        assert!(v.len() / 3 <= 4);
+        assert_eq!(v[0].pos, [0.0; 3], "starts with the first triangle");
+        assert!(overlay_vertices(&[], 4).is_empty());
+        assert_eq!(
+            overlay_vertices(&tris, 0).len() / 3,
+            1,
+            "a zero limit still draws one"
+        );
     }
 
     #[test]

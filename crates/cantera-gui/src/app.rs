@@ -114,6 +114,8 @@ pub struct CanteraApp {
     show_warnings: bool,
     highlight: u32,
     selected: Option<String>,
+    /// Draw the original model over the blocks.
+    show_original: bool,
     tool: Tool,
     tool_options: ToolOptions,
     selection: Option<Selection>,
@@ -231,6 +233,7 @@ impl CanteraApp {
             show_warnings: false,
             highlight: NO_HIGHLIGHT,
             selected: None,
+            show_original: false,
             tool: Tool::Orbit,
             tool_options: ToolOptions::default(),
             selection: None,
@@ -449,6 +452,7 @@ impl CanteraApp {
                             Applied::Fresh => {
                                 let size = self.project.edited.as_ref().map(|g| g.size());
                                 self.camera = OrbitCamera::framing(size.unwrap_or(UVec3::ONE));
+                                self.upload_original();
                                 self.request_textures();
                                 self.rebuild_atlas(ctx);
                                 self.remesh_all();
@@ -805,6 +809,18 @@ impl CanteraApp {
             .collect();
     }
 
+    /// Gives the GPU the model's triangles (none for a schematic).
+    fn upload_original(&mut self) {
+        let Some(rs) = &self.render else {
+            return;
+        };
+        let mut renderer = rs.renderer.write();
+        if let Some(scene) = renderer.callback_resources.get_mut::<SceneResources>() {
+            let triangles = self.project.original.as_deref().map(Vec::as_slice);
+            scene.set_overlay(&rs.device, triangles);
+        }
+    }
+
     /// Meshes the whole grid on a thread; the result replaces every chunk.
     fn remesh_all(&mut self) {
         let Some(grid) = self.project.edited.clone() else {
@@ -907,6 +923,11 @@ impl CanteraApp {
                 if ui.button("Frame model (F)").clicked() {
                     self.frame();
                 }
+                ui.add_enabled(
+                    self.project.original.is_some(),
+                    egui::Checkbox::new(&mut self.show_original, "Show original model"),
+                )
+                .on_disabled_hover_text("Schematics have no original model");
             });
         });
     }
@@ -1600,6 +1621,7 @@ impl CanteraApp {
             SceneCallback {
                 view_proj,
                 highlight: self.highlight,
+                show_overlay: self.show_original,
             },
         ));
         let size = self.project.edited.as_ref().map(|g| g.size());

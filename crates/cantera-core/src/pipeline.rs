@@ -12,7 +12,7 @@ use crate::sample::{sample_surface_with, SurfaceMap};
 use crate::transform::{self, SizeSpec, Up};
 use crate::version::{self, McVersion};
 use crate::WORLD_HEIGHT;
-use glam::UVec3;
+use glam::{UVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -111,6 +111,9 @@ impl GridParams {
 pub struct Sampled {
     pub dims: UVec3,
     pub surface: SurfaceMap,
+    /// The model's triangles in grid coordinates (`0..dims` on each axis),
+    /// to draw it over the blocks.
+    pub triangles: Arc<Vec<[Vec3; 3]>>,
     /// Warnings found while sampling; kept so a cache hit can show them again.
     pub warnings: Vec<Warning>,
 }
@@ -203,9 +206,15 @@ impl Pipeline {
         report.progress(Stage::Sample, 0, 1);
         let surface = sample_surface_with(&mesh, dims, report)?;
         report.progress(Stage::Sample, 1, 1);
+        let triangles = mesh
+            .triangles
+            .iter()
+            .map(|t| t.map(|i| mesh.positions[i as usize]))
+            .collect();
         let sampled = Arc::new(Sampled {
             dims,
             surface,
+            triangles: Arc::new(triangles),
             warnings,
         });
         self.cache = Some((p.clone(), sampled.clone()));
@@ -297,6 +306,27 @@ mod tests {
         let c = p.sample(&small, &NoReport).unwrap();
         assert!(!Arc::ptr_eq(&a, &c));
         assert_eq!(c.dims, UVec3::splat(8));
+    }
+
+    #[test]
+    fn sampled_keeps_the_triangles_in_grid_coordinates() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = common::write_cube_obj(dir.path(), false);
+        let mut p = Pipeline::open(&cube, &NoReport).unwrap();
+        let model = ModelParams {
+            size: SizeSpec::Size(10),
+            up: None,
+        };
+        let s = p.sample(&model, &NoReport).unwrap();
+        assert_eq!(s.dims, UVec3::splat(10));
+        assert_eq!(s.triangles.len(), 12);
+        let max = Vec3::splat(10.0 + 1e-3);
+        for t in s.triangles.iter().flatten() {
+            assert!(
+                t.cmpge(Vec3::splat(-1e-3)).all() && t.cmple(max).all(),
+                "{t}"
+            );
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use cantera_core::{
     format_count, BlockTable, CanteraError, Edit, EditStack, EditedGrid, GridParams, ModelParams,
     Warning,
 };
-use glam::UVec3;
+use glam::{UVec3, Vec3};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -56,6 +56,8 @@ pub struct Project {
     pub total: u64,
     counts_revision: Option<u64>,
     geometry: Option<Geometry>,
+    /// The model's triangles in grid coordinates, for the overlay.
+    pub original: Option<Arc<Vec<[Vec3; 3]>>>,
     /// Edits of a loaded project, put back when its model arrives.
     pending_edits: Option<Vec<(UVec3, String)>>,
 }
@@ -80,6 +82,7 @@ impl Project {
             total: 0,
             counts_revision: None,
             geometry: None,
+            original: None,
             pending_edits: None,
         }
     }
@@ -153,6 +156,7 @@ impl Project {
         self.warnings = c.warnings;
         self.mc = Some(c.mc);
         self.table = Some(c.table);
+        self.original = c.original;
         let geometry = Geometry {
             path: c.path,
             model: c.model,
@@ -399,6 +403,7 @@ mod tests {
             table: Arc::new(table()),
             palette_ids: palette.iter().map(|s| s.to_string()).collect(),
             warnings: vec![],
+            original: None,
         }
     }
 

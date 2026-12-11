@@ -13,6 +13,7 @@ use cantera_core::{
     match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, EditedGrid, GridParams,
     ModelParams, Pipeline, Report, Stage, TextureLibrary, Warning,
 };
+use glam::Vec3;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,6 +85,8 @@ pub struct Converted {
     pub palette_ids: Vec<String>,
     /// Load + sample + grid warnings, without duplicates, in order.
     pub warnings: Vec<Warning>,
+    /// The model's triangles in grid coordinates; `None` for a schematic.
+    pub original: Option<Arc<Vec<[Vec3; 3]>>>,
 }
 
 pub enum Output {
@@ -204,6 +207,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 mc: resolved.mc,
                 table: Arc::new(resolved.table),
                 warnings,
+                original: Some(sampled.triangles.clone()),
             })))
         }
         Job::OpenSchematic {
@@ -236,6 +240,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 table: Arc::new(table),
                 palette_ids,
                 warnings,
+                original: None,
             })))
         }
         Job::Textures { jars, packs, ids } => {
@@ -508,6 +513,8 @@ mod tests {
                 assert_eq!(c.mc.name, cantera_core::version::latest().name);
                 assert!(c.table.get("minecraft:red_wool").is_some());
                 assert_eq!(c.palette_ids.len(), 16);
+                let tris = c.original.as_ref().expect("a model keeps its triangles");
+                assert_eq!(tris.len(), 12, "the cube of the fixture");
                 assert!(c.palette_ids.contains(&"minecraft:red_wool".to_string()));
             }
             _ => panic!("expected a conversion"),
