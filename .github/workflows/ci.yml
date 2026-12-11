@@ -21,6 +21,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Linux GUI libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libssl-dev
@@ -34,3 +37,19 @@ jobs:
         run: cargo test -p cantera-world --release -- --ignored
       - name: World benchmarks (timings reported, not asserted)
         run: cargo bench -p cantera-world --bench world -- --quick
+      - name: Python bindings (build the extension, run pytest)
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [ -d .venv/Scripts ]; then bin=.venv/Scripts; else bin=.venv/bin; fi
+          $bin/python -m pip install maturin pytest
+          VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/$bin:$PATH" maturin develop --release -m crates/cantera-py/Cargo.toml
+          $bin/python -m pytest crates/cantera-py/tests -q
+          echo "CANTERA_TEST_PYTHON=$PWD/$bin/python" >> "$GITHUB_ENV"
+      - name: cantera run (needs the Python package built above)
+        run: cargo test -p cantera-cli --test run
+      - name: Python call overhead (reported, not asserted)
+        shell: bash
+        run: |
+          if [ -d .venv/Scripts ]; then bin=.venv/Scripts; else bin=.venv/bin; fi
+          $bin/python crates/cantera-py/bench/overhead.py

@@ -1,0 +1,93 @@
+name: Python wheels
+
+# Builds the `cantera-mc` wheel (one abi3 wheel per platform, any CPython
+# 3.9+) and the source distribution on every tag, checks that each wheel
+# installs in a clean virtualenv and imports in under 100 ms, and attaches
+# them to the release. Set the repository variable PUBLISH_TO_PYPI=true (and
+# configure trusted publishing on PyPI) to upload them to PyPI as well.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  wheels:
+    name: wheel ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x64, os: macos-13, target: x86_64-apple-darwin }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          args: --release --locked --out dist -m crates/cantera-py/Cargo.toml
+          manylinux: auto
+          target: ${{ matrix.target }}
+      - name: Install it in a clean virtualenv and import it
+        shell: bash
+        run: |
+          python -m venv /tmp/clean || python -m venv "$RUNNER_TEMP/clean"
+          venv=/tmp/clean; [ -d "$venv" ] || venv="$RUNNER_TEMP/clean"
+          if [ -d "$venv/Scripts" ]; then bin="$venv/Scripts"; else bin="$venv/bin"; fi
+          "$bin/python" -m pip install --no-index --find-links dist cantera-mc
+          "$bin/python" - <<'PY'
+          import time
+          t = time.perf_counter()
+          import cantera as c
+          ms = (time.perf_counter() - t) * 1000
+          print(f"import cantera: {ms:.1f} ms")
+          assert ms < 100, ms
+          w = c.World()
+          w.sphere((0, 0, 0), 5, "stone")
+          assert len(w) > 400
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist -m crates/cantera-py/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  release:
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+      - name: Publish to PyPI
+        if: vars.PUBLISH_TO_PYPI == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist

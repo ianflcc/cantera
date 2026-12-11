@@ -1,4 +1,5 @@
 mod report;
+mod run;
 mod summary;
 
 use anyhow::{bail, Context, Result};
@@ -26,6 +27,8 @@ struct Cli {
 enum Command {
     /// Convert a glTF/GLB, OBJ or STL model into a .schem or .litematic file
     Convert(ConvertArgs),
+    /// Run a Python build script (needs `pip install cantera-mc`)
+    Run(run::RunArgs),
     /// List the built-in palettes
     Palettes,
     /// Inspect a palette
@@ -286,6 +289,7 @@ fn blocks_build(jars: &[PathBuf], output: &Path, force: bool) -> Result<()> {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Convert(args) => convert(args),
+        Command::Run(args) => run::run(args),
         Command::Palettes => {
             palettes();
             Ok(())
