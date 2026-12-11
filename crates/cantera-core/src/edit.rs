@@ -1,0 +1,556 @@
+//! Hand edits on top of an immutable base grid, with undo/redo. Edits are
+//! stored by position and block name, so a recomputed base (another palette)
+//! keeps them.
+
+use crate::grid::BlockGrid;
+use glam::UVec3;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+
+/// Index into [`EditedGrid::names`]; 0 is air. Stable for the grid's lifetime.
+pub type BlockRef = u32;
+
+const AIR: &str = "minecraft:air";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellChange {
+    pub pos: UVec3,
+    /// `None`: the base showed through before this change.
+    pub before: Option<BlockRef>,
+    pub after: BlockRef,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditKind {
+    Place,
+    Remove,
+    Paint,
+    Replace { from: String, to: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    pub kind: EditKind,
+    pub changes: Vec<CellChange>,
+}
+
+impl Edit {
+    /// Approximate memory held by this edit in the undo history.
+    pub fn bytes(&self) -> usize {
+        let names = match &self.kind {
+            EditKind::Replace { from, to } => from.len() + to.len(),
+            _ => 0,
+        };
+        std::mem::size_of::<Edit>() + self.changes.len() * std::mem::size_of::<CellChange>() + names
+    }
+}
+
+#[derive(Clone)]
+pub struct EditedGrid {
+    base: Arc<BlockGrid>,
+    names: Vec<String>,
+    index: HashMap<String, BlockRef>,
+    /// Base palette index -> name ref.
+    base_map: Vec<BlockRef>,
+    /// Cells per name ref in the base.
+    base_counts: Vec<u64>,
+    overlay: HashMap<UVec3, BlockRef>,
+}
+
+impl EditedGrid {
+    pub fn new(base: Arc<BlockGrid>) -> Self {
+        let mut g = EditedGrid {
+            base: base.clone(),
+            names: vec![AIR.to_string()],
+            index: HashMap::from([(AIR.to_string(), 0)]),
+            base_map: Vec::new(),
+            base_counts: Vec::new(),
+            overlay: HashMap::new(),
+        };
+        g.set_base(base);
+        g
+    }
+
+    fn set_base(&mut self, base: Arc<BlockGrid>) {
+        self.base_map = base.palette.iter().map(|id| self.intern(id)).collect();
+        let mut counts = vec![0u64; self.names.len()];
+        for &c in &base.cells {
+            counts[self.base_map[c as usize] as usize] += 1;
+        }
+        self.base_counts = counts;
+        self.base = base;
+    }
+
+    pub fn size(&self) -> UVec3 {
+        self.base.size
+    }
+
+    pub fn base(&self) -> &Arc<BlockGrid> {
+        &self.base
+    }
+
+    fn contains(&self, p: UVec3) -> bool {
+        p.cmplt(self.base.size).all()
+    }
+
+    pub fn cell(&self, p: UVec3) -> BlockRef {
+        match self.overlay.get(&p) {
+            Some(&r) => r,
+            None => self.base_map[self.base.cells[self.base.index(p)] as usize],
+        }
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    pub fn intern(&mut self, id: &str) -> BlockRef {
+        if let Some(&r) = self.index.get(id) {
+            return r;
+        }
+        let r = self.names.len() as BlockRef;
+        self.names.push(id.to_string());
+        self.index.insert(id.to_string(), r);
+        r
+    }
+
+    /// Changes that set each cell to its block; no-op and out-of-bounds
+    /// cells are left out.
+    pub fn plan_set(&self, kind: EditKind, cells: &[(UVec3, BlockRef)]) -> Edit {
+        let mut pending: HashMap<UVec3, BlockRef> = HashMap::new();
+        let mut changes = Vec::new();
+        for &(pos, after) in cells {
+            if !self.contains(pos) {
+                continue;
+            }
+            let before = match pending.get(&pos) {
+                Some(&r) => Some(r),
+                None => self.overlay.get(&pos).copied(),
+            };
+            let current = pending.get(&pos).copied().unwrap_or_else(|| self.cell(pos));
+            if current == after {
+                continue;
+            }
+            pending.insert(pos, after);
+            changes.push(CellChange { pos, before, after });
+        }
+        Edit { kind, changes }
+    }
+
+    /// Every cell currently showing `from` becomes `to`.
+    pub fn plan_replace(&mut self, from: &str, to: &str) -> Edit {
+        let to_ref = self.intern(to);
+        let kind = EditKind::Replace {
+            from: from.to_string(),
+            to: to.to_string(),
+        };
+        let Some(&from_ref) = self.index.get(from) else {
+            return Edit {
+                kind,
+                changes: Vec::new(),
+            };
+        };
+        let size = self.size();
+        let cells: Vec<(UVec3, BlockRef)> = (0..size.y)
+            .flat_map(|y| {
+                (0..size.z).flat_map(move |z| (0..size.x).map(move |x| UVec3::new(x, y, z)))
+            })
+            .filter(|&p| self.cell(p) == from_ref)
+            .map(|p| (p, to_ref))
+            .collect();
+        self.plan_set(kind, &cells)
+    }
+
+    pub fn apply(&mut self, e: &Edit) {
+        for c in &e.changes {
+            self.overlay.insert(c.pos, c.after);
+        }
+    }
+
+    pub fn revert(&mut self, e: &Edit) {
+        for c in e.changes.iter().rev() {
+            match c.before {
+                Some(r) => self.overlay.insert(c.pos, r),
+                None => self.overlay.remove(&c.pos),
+            };
+        }
+    }
+
+    /// Swaps the base for one of the same size, keeping every edit. Returns
+    /// `false` (and changes nothing) when the size differs.
+    pub fn rebase(&mut self, base: Arc<BlockGrid>) -> bool {
+        if base.size != self.base.size {
+            return false;
+        }
+        self.set_base(base);
+        true
+    }
+
+    pub fn overlay_len(&self) -> usize {
+        self.overlay.len()
+    }
+
+    pub fn overlay_blocks(&self) -> BTreeSet<&str> {
+        self.overlay
+            .values()
+            .map(|&r| self.names[r as usize].as_str())
+            .collect()
+    }
+
+    /// Cells per name ref after the edits.
+    fn ref_counts(&self) -> Vec<u64> {
+        let mut n = self.base_counts.clone();
+        n.resize(self.names.len(), 0);
+        for (&pos, &after) in &self.overlay {
+            let under = self.base_map[self.base.cells[self.base.index(pos)] as usize];
+            n[under as usize] -= 1;
+            n[after as usize] += 1;
+        }
+        n
+    }
+
+    /// Non-air blocks, most used first (same order as [`BlockGrid::counts`]).
+    pub fn counts(&self) -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = self
+            .ref_counts()
+            .into_iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, n)| *n > 0)
+            .map(|(r, n)| (self.names[r].clone(), n))
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+
+    /// The edited result as a plain grid (for export): air at 0, only ids
+    /// that are actually used.
+    pub fn materialize(&self) -> BlockGrid {
+        let used = self.ref_counts();
+        let mut palette = vec![AIR.to_string()];
+        let mut remap = vec![0u16; self.names.len()];
+        for (r, &n) in used.iter().enumerate().skip(1) {
+            if n > 0 {
+                remap[r] = palette.len() as u16;
+                palette.push(self.names[r].clone());
+            }
+        }
+        let mut cells: Vec<u16> = self
+            .base
+            .cells
+            .iter()
+            .map(|&c| remap[self.base_map[c as usize] as usize])
+            .collect();
+        for (&pos, &r) in &self.overlay {
+            cells[self.base.index(pos)] = remap[r as usize];
+        }
+        BlockGrid {
+            size: self.base.size,
+            palette,
+            cells,
+        }
+    }
+}
+
+/// Undo/redo history, bounded by memory: past the limit the oldest edits
+/// leave the history (they stay applied).
+pub struct EditStack {
+    done: VecDeque<Edit>,
+    undone: Vec<Edit>,
+    bytes: usize,
+    limit: usize,
+}
+
+impl EditStack {
+    pub const DEFAULT_LIMIT: usize = 256 * 1024 * 1024;
+
+    pub fn new(limit_bytes: usize) -> Self {
+        EditStack {
+            done: VecDeque::new(),
+            undone: Vec::new(),
+            bytes: 0,
+            limit: limit_bytes,
+        }
+    }
+
+    /// Applies `e` and records it. Returns `true` when old history had to
+    /// be dropped to stay under the limit. Empty edits are ignored.
+    pub fn push(&mut self, grid: &mut EditedGrid, e: Edit) -> bool {
+        if e.changes.is_empty() {
+            return false;
+        }
+        grid.apply(&e);
+        for old in self.undone.drain(..) {
+            self.bytes -= old.bytes();
+        }
+        self.bytes += e.bytes();
+        self.done.push_back(e);
+        let mut trimmed = false;
+        while self.bytes > self.limit {
+            let Some(old) = self.done.pop_front() else {
+                break;
+            };
+            self.bytes -= old.bytes();
+            trimmed = true;
+        }
+        trimmed
+    }
+
+    pub fn undo(&mut self, grid: &mut EditedGrid) -> bool {
+        match self.done.pop_back() {
+            Some(e) => {
+                grid.revert(&e);
+                self.undone.push(e);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn redo(&mut self, grid: &mut EditedGrid) -> bool {
+        match self.undone.pop() {
+            Some(e) => {
+                grid.apply(&e);
+                self.done.push_back(e);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Edits that can be undone.
+    pub fn len(&self) -> usize {
+        self.done.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.done.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.done.clear();
+        self.undone.clear();
+        self.bytes = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::test_support::sample_grid;
+
+    const STONE: &str = "minecraft:stone";
+    const DIRT: &str = "minecraft:dirt";
+    const OAK: &str = "minecraft:oak_planks";
+
+    fn stone3() -> Arc<BlockGrid> {
+        Arc::new(BlockGrid {
+            size: UVec3::splat(3),
+            palette: vec!["minecraft:air".into(), STONE.into()],
+            cells: vec![1; 27],
+        })
+    }
+
+    fn name(g: &EditedGrid, p: UVec3) -> &str {
+        &g.names()[g.cell(p) as usize]
+    }
+
+    fn all_cells(size: UVec3) -> impl Iterator<Item = UVec3> {
+        (0..size.y).flat_map(move |y| {
+            (0..size.z).flat_map(move |z| (0..size.x).map(move |x| UVec3::new(x, y, z)))
+        })
+    }
+
+    #[test]
+    fn place_remove_paint_change_cells() {
+        let mut g = EditedGrid::new(stone3());
+        let dirt = g.intern(DIRT);
+        let p = UVec3::new(1, 1, 1);
+        let e = g.plan_set(EditKind::Paint, &[(p, dirt)]);
+        g.apply(&e);
+        assert_eq!(name(&g, p), DIRT);
+        let e = g.plan_set(EditKind::Remove, &[(p, 0)]);
+        g.apply(&e);
+        assert_eq!(g.cell(p), 0);
+        let e = g.plan_set(EditKind::Place, &[(p, dirt)]);
+        g.apply(&e);
+        assert_eq!(name(&g, p), DIRT);
+        assert_eq!(name(&g, UVec3::ZERO), STONE);
+    }
+
+    #[test]
+    fn undo_then_redo_restores_exact_grids() {
+        let mut g = EditedGrid::new(Arc::new(sample_grid()));
+        let mut stack = EditStack::new(EditStack::DEFAULT_LIMIT);
+        let before = g.materialize();
+        let dirt = g.intern(DIRT);
+        let e = g.plan_set(
+            EditKind::Paint,
+            &[(UVec3::ZERO, dirt), (UVec3::new(1, 2, 3), 0)],
+        );
+        stack.push(&mut g, e);
+        let after = g.materialize();
+        assert_ne!(before, after);
+        assert!(stack.undo(&mut g));
+        assert_eq!(g.materialize(), before);
+        assert!(!stack.undo(&mut g));
+        assert!(stack.redo(&mut g));
+        assert_eq!(g.materialize(), after);
+        assert!(!stack.redo(&mut g));
+    }
+
+    #[test]
+    fn replace_touches_only_source_cells() {
+        let mut g = EditedGrid::new(Arc::new(sample_grid()));
+        let e = g.plan_replace(STONE, DIRT);
+        assert_eq!(e.changes.len(), 8);
+        assert_eq!(
+            e.kind,
+            EditKind::Replace {
+                from: STONE.into(),
+                to: DIRT.into()
+            }
+        );
+        g.apply(&e);
+        assert_eq!(
+            g.counts(),
+            vec![(DIRT.to_string(), 8), (OAK.to_string(), 8)]
+        );
+    }
+
+    #[test]
+    fn materialize_equals_applying_in_order() {
+        let base = sample_grid();
+        let mut g = EditedGrid::new(Arc::new(base.clone()));
+        let mut stack = EditStack::new(EditStack::DEFAULT_LIMIT);
+        let dirt = g.intern(DIRT);
+        let gold = g.intern("minecraft:gold_block");
+        let a = UVec3::new(0, 1, 2);
+        let b = UVec3::new(1, 0, 0);
+        for (kind, cells) in [
+            (EditKind::Paint, vec![(a, dirt), (b, dirt)]),
+            (EditKind::Remove, vec![(b, 0)]),
+            (EditKind::Paint, vec![(a, gold)]),
+        ] {
+            let e = g.plan_set(kind, &cells);
+            stack.push(&mut g, e);
+        }
+        let mut expected: Vec<String> = base
+            .cells
+            .iter()
+            .map(|&c| base.palette[c as usize].clone())
+            .collect();
+        expected[base.index(a)] = "minecraft:gold_block".into();
+        expected[base.index(b)] = "minecraft:air".into();
+        let m = g.materialize();
+        assert_eq!(m.size, base.size);
+        assert_eq!(m.palette[0], "minecraft:air");
+        let got: Vec<String> = m
+            .cells
+            .iter()
+            .map(|&c| m.palette[c as usize].clone())
+            .collect();
+        assert_eq!(got, expected);
+        assert!(
+            !m.palette.contains(&DIRT.to_string()),
+            "unused ids are dropped"
+        );
+    }
+
+    #[test]
+    fn counts_match_materialize() {
+        let mut g = EditedGrid::new(Arc::new(sample_grid()));
+        let dirt = g.intern(DIRT);
+        let e = g.plan_set(
+            EditKind::Paint,
+            &[
+                (UVec3::ZERO, dirt),
+                (UVec3::new(1, 0, 0), dirt),
+                (UVec3::new(0, 2, 3), 0),
+            ],
+        );
+        g.apply(&e);
+        assert_eq!(g.counts(), g.materialize().counts());
+    }
+
+    #[test]
+    fn rebase_keeps_overlay_with_new_palette_indices() {
+        let mut g = EditedGrid::new(Arc::new(sample_grid()));
+        let dirt = g.intern(DIRT);
+        let e = g.plan_set(EditKind::Paint, &[(UVec3::ZERO, dirt)]);
+        g.apply(&e);
+        let base2 = BlockGrid {
+            size: UVec3::new(2, 3, 4),
+            palette: vec!["minecraft:air".into(), OAK.into(), STONE.into()],
+            cells: vec![1; 24],
+        };
+        assert!(g.rebase(Arc::new(base2)));
+        assert_eq!(name(&g, UVec3::ZERO), DIRT);
+        assert_eq!(name(&g, UVec3::new(1, 0, 0)), OAK);
+        assert_eq!(g.cell(UVec3::ZERO), dirt, "refs stay valid");
+    }
+
+    #[test]
+    fn undone_edit_reveals_new_base() {
+        let mut g = EditedGrid::new(Arc::new(sample_grid()));
+        let mut stack = EditStack::new(EditStack::DEFAULT_LIMIT);
+        let dirt = g.intern(DIRT);
+        let e = g.plan_set(EditKind::Paint, &[(UVec3::ZERO, dirt)]);
+        stack.push(&mut g, e);
+        let base2 = BlockGrid {
+            size: UVec3::new(2, 3, 4),
+            palette: vec!["minecraft:air".into(), OAK.into()],
+            cells: vec![1; 24],
+        };
+        g.rebase(Arc::new(base2));
+        stack.undo(&mut g);
+        assert_eq!(name(&g, UVec3::ZERO), OAK);
+    }
+
+    #[test]
+    fn rebase_rejects_other_size() {
+        let mut g = EditedGrid::new(Arc::new(sample_grid()));
+        let before = g.materialize();
+        assert!(!g.rebase(stone3()));
+        assert_eq!(g.materialize(), before);
+    }
+
+    #[test]
+    fn memory_limit_trims_oldest_history_not_result() {
+        let mut g = EditedGrid::new(stone3());
+        let dirt = g.intern(DIRT);
+        let cells = [
+            UVec3::new(0, 0, 0),
+            UVec3::new(1, 0, 0),
+            UVec3::new(2, 0, 0),
+        ];
+        let one = g.plan_set(EditKind::Paint, &[(cells[0], dirt)]).bytes();
+        let mut stack = EditStack::new(2 * one);
+        let mut trimmed = Vec::new();
+        for p in cells {
+            let e = g.plan_set(EditKind::Paint, &[(p, dirt)]);
+            trimmed.push(stack.push(&mut g, e));
+        }
+        assert_eq!(trimmed, [false, false, true]);
+        assert_eq!(stack.len(), 2);
+        assert_eq!(
+            g.counts(),
+            vec![(STONE.to_string(), 24), (DIRT.to_string(), 3)]
+        );
+    }
+
+    #[test]
+    fn noop_and_out_of_bounds_cells_are_skipped() {
+        let mut g = EditedGrid::new(stone3());
+        let stone = g.intern(STONE);
+        let e = g.plan_set(
+            EditKind::Paint,
+            &[(UVec3::ZERO, stone), (UVec3::splat(3), 0)],
+        );
+        assert!(e.changes.is_empty());
+        let mut stack = EditStack::new(EditStack::DEFAULT_LIMIT);
+        stack.push(&mut g, e);
+        assert!(stack.is_empty());
+        assert_eq!(all_cells(g.size()).count(), 27);
+    }
+}
