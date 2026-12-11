@@ -647,6 +647,20 @@ mod tests {
     }
 
     #[test]
+    fn denylist_covers_technical_blocks() {
+        let denied = parse_palette_txt(DENYLIST);
+        for id in [
+            "barrier",
+            "structure_block",
+            "test_instance_block",
+            "tnt",
+            "sand",
+        ] {
+            assert!(denied.contains(&format!("minecraft:{id}")), "{id}");
+        }
+    }
+
+    #[test]
     fn table_roundtrips_through_json() {
         let dir = tempfile::tempdir().unwrap();
         let t = build_table(&[fake_jar(dir.path())], &[], &NoReport).unwrap();

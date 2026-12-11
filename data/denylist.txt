@@ -36,3 +36,4 @@ jigsaw
 command_block
 chain_command_block
 repeating_command_block
+test_instance_block

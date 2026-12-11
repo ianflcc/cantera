@@ -254,6 +254,43 @@ mod tests {
     }
 
     #[test]
+    fn bundled_table_is_sane() {
+        let t = BlockTable::bundled().unwrap();
+        assert!(
+            (200..=400).contains(&t.blocks.len()),
+            "{} blocks",
+            t.blocks.len()
+        );
+        for id in [
+            "minecraft:white_wool",
+            "minecraft:stone",
+            "minecraft:white_concrete",
+        ] {
+            assert!(t.get(id).is_some(), "{id} missing");
+        }
+        for id in [
+            "minecraft:glass",
+            "minecraft:sand",
+            "minecraft:tnt",
+            "minecraft:oak_leaves",
+        ] {
+            assert!(t.get(id).is_none(), "{id} must not be in the table");
+        }
+        for b in &t.blocks {
+            assert!(
+                find(&b.added).is_ok(),
+                "{} added in unknown version {}",
+                b.id,
+                b.added
+            );
+        }
+        for name in PRESETS {
+            let p = build_palette(&t, &preset(name), crate::version::latest(), &NoReport);
+            assert!(p.is_ok(), "preset {name}: {p:?}");
+        }
+    }
+
+    #[test]
     fn bundled_parses() {
         assert!(BlockTable::bundled().is_ok());
     }
