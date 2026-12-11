@@ -1,17 +1,18 @@
 use crate::error::{CanteraError, Result};
 use crate::mesh::Mesh;
 use glam::{UVec3, Vec3};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Which model axis points up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Up {
     Y,
     Z,
 }
 
 /// How big the result should be, in blocks.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum SizeSpec {
     /// Longest side, in blocks.
     Size(u32),

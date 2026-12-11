@@ -5,6 +5,7 @@ use crate::matching::Matcher;
 use crate::report::{Report, Stage, Warning};
 use crate::sample::SurfaceMap;
 use glam::UVec3;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Largest grid (in cells) we are willing to allocate.
@@ -12,7 +13,7 @@ pub const MAX_CELLS: u64 = 1 << 28;
 
 const AIR: &str = "minecraft:air";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FillMode {
     Hollow,
     Solid,

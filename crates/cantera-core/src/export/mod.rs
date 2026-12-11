@@ -2,6 +2,8 @@ mod litematic;
 mod schem;
 
 use crate::error::{CanteraError, Result};
+use crate::grid::BlockGrid;
+use crate::version::McVersion;
 use flate2::{write::GzEncoder, Compression};
 use std::io::Write;
 use std::path::Path;
@@ -44,6 +46,25 @@ impl OutputFormat {
             _ => Err(CanteraError::UnsupportedFormat(ext)),
         }
     }
+}
+
+/// Writes `grid` to `path` in the format its extension names. The file is
+/// built in memory first, so a failure never leaves a truncated file.
+pub fn write_file(grid: &BlockGrid, mc: &McVersion, path: &Path) -> Result<()> {
+    let format = OutputFormat::from_path(path)?;
+    let mut bytes = Vec::new();
+    match format {
+        OutputFormat::Schem => write_schem(grid, mc.data_version, &mut bytes)?,
+        OutputFormat::Litematic => {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("cantera");
+            write_litematic(grid, mc, name, &mut bytes)?
+        }
+    }
+    std::fs::write(path, bytes)?;
+    Ok(())
 }
 
 #[cfg(test)]

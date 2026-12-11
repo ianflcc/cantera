@@ -81,6 +81,7 @@ impl BlockTable {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PaletteSource {
     Preset(String),
     File(PathBuf),

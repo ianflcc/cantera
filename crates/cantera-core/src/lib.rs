@@ -12,6 +12,7 @@ pub mod grid;
 pub mod load;
 pub mod matching;
 pub mod mesh;
+pub mod pipeline;
 pub mod report;
 pub mod sample;
 pub mod transform;
@@ -21,6 +22,7 @@ pub use blocks::{build_palette, BlockColor, BlockTable, Palette, PaletteSource, 
 pub use error::{CanteraError, Result};
 pub use export::OutputFormat;
 pub use grid::{BlockGrid, FillMode, GridOptions};
+pub use pipeline::{match_grid, GridParams, ModelParams, Pipeline, Resolved, Sampled};
 pub use report::{format_count, CollectReport, NoReport, Report, Stage, Warning};
 pub use transform::{SizeSpec, Up};
 
@@ -28,7 +30,7 @@ use glam::UVec3;
 use std::path::PathBuf;
 
 /// Minecraft's build limit; taller models still convert, with a warning.
-const WORLD_HEIGHT: u32 = 384;
+pub(crate) const WORLD_HEIGHT: u32 = 384;
 
 pub struct ConvertOptions {
     pub input: PathBuf,
@@ -57,69 +59,35 @@ pub struct ConvertSummary {
 /// Runs the whole pipeline: load, normalize, sample, fill, match, export.
 /// The output file is only touched once everything else has succeeded.
 pub fn convert(opts: &ConvertOptions, report: &dyn Report) -> Result<ConvertSummary> {
-    let format = OutputFormat::from_path(&opts.output)?;
-    let mc = match &opts.mc_version {
-        Some(name) => version::find(name)?,
-        None => version::latest(),
+    OutputFormat::from_path(&opts.output)?;
+    let params = GridParams {
+        fill: opts.fill,
+        interior: opts.interior.clone(),
+        palette: opts.palette.clone(),
+        exclude: Default::default(),
+        block: opts.block.clone(),
+        mc_version: opts.mc_version.clone(),
+        colors: opts.colors.clone(),
     };
-    let table = match &opts.colors {
-        Some(path) => BlockTable::load(path)?,
-        None => BlockTable::bundled()?,
-    };
-    let palette = match opts.block {
-        Some(_) => Palette { blocks: Vec::new() },
-        None => build_palette(&table, &opts.palette, mc, report)?,
-    };
-
-    report.progress(Stage::Load, 0, 1);
-    let mut mesh = load::load(&opts.input, report)?;
-    report.progress(Stage::Load, 1, 1);
-
-    let up = opts
-        .up
-        .unwrap_or_else(|| transform::default_up(&opts.input));
-    let dims = transform::normalize(&mut mesh, up, opts.size)?;
-    grid::check_size(dims)?;
-    if dims.y > WORLD_HEIGHT {
-        report.warn(Warning::ExceedsWorldHeight { height: dims.y });
-    }
-
-    report.progress(Stage::Sample, 0, 1);
-    let surface = sample::sample_surface(&mesh, dims);
-    drop(mesh);
-    report.progress(Stage::Sample, 1, 1);
-
-    let grid = grid::build_grid(
-        dims,
-        &surface,
-        &palette,
-        &table,
-        &GridOptions {
-            fill: opts.fill,
-            force_block: opts.block.as_deref(),
-            interior: opts.interior.as_deref(),
+    // Version, table and palette are checked before the (slow) model load.
+    let resolved = params.resolve(report)?;
+    let mut pipeline = Pipeline::open(&opts.input, report)?;
+    let sampled = pipeline.sample(
+        &ModelParams {
+            size: opts.size,
+            up: opts.up,
         },
         report,
     )?;
+    drop(pipeline);
+    let grid = match_grid(&sampled, &resolved, report)?;
 
     report.progress(Stage::Export, 0, 1);
-    let mut bytes = Vec::new();
-    match format {
-        OutputFormat::Schem => export::write_schem(&grid, mc.data_version, &mut bytes)?,
-        OutputFormat::Litematic => {
-            let name = opts
-                .output
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("cantera");
-            export::write_litematic(&grid, mc, name, &mut bytes)?
-        }
-    }
-    std::fs::write(&opts.output, bytes)?;
+    export::write_file(&grid, resolved.mc, &opts.output)?;
     report.progress(Stage::Export, 1, 1);
 
     Ok(ConvertSummary {
-        size: dims,
+        size: sampled.dims,
         total_blocks: grid.total_blocks(),
         counts: grid.counts(),
     })

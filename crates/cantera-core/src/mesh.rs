@@ -2,18 +2,21 @@ use crate::color::srgb8_to_linear;
 use glam::{Vec2, Vec3};
 
 /// sRGB texture, row 0 = top.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Texture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<[u8; 4]>,
 }
 
+#[derive(Debug, Clone)]
 pub struct Material {
     /// Linear RGBA.
     pub base_color: [f32; 4],
     pub texture: Option<Texture>,
 }
 
+#[derive(Debug, Clone)]
 pub struct Mesh {
     pub positions: Vec<Vec3>,
     pub uvs: Option<Vec<Vec2>>,
