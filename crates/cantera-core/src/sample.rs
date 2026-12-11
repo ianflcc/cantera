@@ -1,4 +1,6 @@
+use crate::error::{CanteraError, Result};
 use crate::mesh::{Material, Mesh};
+use crate::report::{NoReport, Report};
 use glam::{UVec3, Vec2, Vec3};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -8,6 +10,8 @@ const STEP: f32 = 0.5;
 /// Triangles below this area are treated as degenerate and skipped.
 const MIN_AREA: f32 = 1e-12;
 const ALPHA_CUTOFF: f32 = 0.5;
+/// Triangles between cancellation polls.
+const CANCEL_EVERY: usize = 4096;
 
 /// Running sum of linear RGB samples that landed in one cell.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,22 +116,66 @@ fn sample_triangle(mesh: &Mesh, t: usize, dims: UVec3, out: &mut SurfaceMap) {
 /// linear color of the points falling in each cell. Degenerate and
 /// non-finite triangles are skipped; points with alpha < 0.5 are dropped.
 pub fn sample_surface(mesh: &Mesh, dims: UVec3) -> SurfaceMap {
+    sample_surface_with(mesh, dims, &NoReport).expect("NoReport never cancels")
+}
+
+/// [`sample_surface`] that stops with `Cancelled` when `report` asks to.
+pub fn sample_surface_with(mesh: &Mesh, dims: UVec3, report: &dyn Report) -> Result<SurfaceMap> {
     (0..mesh.triangles.len())
         .into_par_iter()
-        .fold(SurfaceMap::new, |mut map, t| {
+        .try_fold(SurfaceMap::new, |mut map, t| {
+            if t % CANCEL_EVERY == 0 && report.is_cancelled() {
+                return Err(CanteraError::Cancelled);
+            }
             sample_triangle(mesh, t, dims, &mut map);
-            map
+            Ok(map)
         })
-        .reduce(SurfaceMap::new, merge)
+        .try_reduce(SurfaceMap::new, |a, b| Ok(merge(a, b)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mesh::{unit_cube_mesh, Material, Texture};
+    use crate::report::{Stage, Warning};
     use crate::transform::{normalize, SizeSpec, Up};
     use glam::Vec2;
     use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Asks to cancel on every poll, counting the polls.
+    struct CancelNow(AtomicUsize);
+
+    impl Report for CancelNow {
+        fn progress(&self, _: Stage, _: u64, _: u64) {}
+        fn warn(&self, _: Warning) {}
+        fn is_cancelled(&self) -> bool {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    }
+
+    #[test]
+    fn sampling_stops_when_cancelled() {
+        let mut mesh = unit_cube_mesh(false);
+        let dims = normalize(&mut mesh, Up::Y, SizeSpec::Size(200)).unwrap();
+        let r = CancelNow(AtomicUsize::new(0));
+        assert!(matches!(
+            sample_surface_with(&mesh, dims, &r),
+            Err(CanteraError::Cancelled)
+        ));
+        assert!(r.0.load(Ordering::Relaxed) >= 1);
+    }
+
+    #[test]
+    fn not_cancelled_sampling_matches_old_function() {
+        let mut mesh = unit_cube_mesh(false);
+        let dims = normalize(&mut mesh, Up::Y, SizeSpec::Size(12)).unwrap();
+        assert_eq!(
+            sample_surface_with(&mesh, dims, &NoReport).unwrap(),
+            sample_surface(&mesh, dims)
+        );
+    }
 
     fn triangle_mesh(a: Vec3, b: Vec3, c: Vec3, material: Material) -> Mesh {
         Mesh {

@@ -13,33 +13,6 @@ fn label(stage: Stage) -> &'static str {
     }
 }
 
-fn describe(w: &Warning) -> String {
-    match w {
-        Warning::MissingTexture { path } => {
-            format!(
-                "texture {} not found; using the material color",
-                path.display()
-            )
-        }
-        Warning::NoUvs => {
-            "the model has a texture but no UV coordinates; ignoring the texture".into()
-        }
-        Warning::MeshLeaks => {
-            "the mesh has holes, so the interior could not be filled; exporting it hollow".into()
-        }
-        Warning::UnknownPaletteBlock { id } => {
-            format!("palette block {id} is not in the color table; ignoring it")
-        }
-        Warning::ExceedsWorldHeight { height } => {
-            format!("the model is {height} blocks tall, above Minecraft's build height of 384")
-        }
-        Warning::BlockFilteredByVersion { id } => {
-            format!("{id} does not exist in the target version; skipping it")
-        }
-        Warning::InteriorIgnored => "--interior has no effect without --fill solid".into(),
-    }
-}
-
 /// Spinner per stage on stderr; warnings are printed above it.
 pub struct CliReport {
     bar: ProgressBar,
@@ -95,6 +68,6 @@ impl Report for CliReport {
             self.filtered.lock().unwrap().push(id);
             return;
         }
-        self.bar.suspend(|| eprintln!("warning: {}", describe(&w)));
+        self.bar.suspend(|| eprintln!("warning: {w}"));
     }
 }

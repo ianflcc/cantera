@@ -18,6 +18,8 @@ pub enum CanteraError {
     UnknownBlock(String),
     #[error("color table error: {0}")]
     ColorTable(String),
+    #[error("cancelled")]
+    Cancelled,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

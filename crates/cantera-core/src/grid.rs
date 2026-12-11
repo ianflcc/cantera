@@ -145,6 +145,13 @@ pub fn build_grid(
     let mut matcher = force.is_none().then(|| Matcher::new(palette));
     let total = surface.len() as u64;
     let mut used: HashMap<u16, u64> = HashMap::new();
+    let cancelled = || {
+        if report.is_cancelled() {
+            Err(CanteraError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
     for (done, (cell, color)) in surface.iter().enumerate() {
         let block = match (&force, matcher.as_mut()) {
             (Some(id), _) => names.get(id),
@@ -155,15 +162,18 @@ pub fn build_grid(
         grid.cells[at] = block;
         *used.entry(block).or_default() += 1;
         if done % 65_536 == 0 {
+            cancelled()?;
             report.progress(Stage::Match, done as u64, total);
         }
     }
     report.progress(Stage::Match, total, total);
 
     if opts.fill == FillMode::Solid {
+        cancelled()?;
         report.progress(Stage::Fill, 0, 1);
         let inside = interior_cells(dims, surface);
         report.progress(Stage::Fill, 1, 1);
+        cancelled()?;
         if inside.is_empty() {
             report.warn(Warning::MeshLeaks);
         } else {
@@ -240,6 +250,25 @@ mod tests {
         let (dims, surface) = red_cube(open);
         let t = table();
         build_grid(dims, &surface, &wool_palette(&t), &t, o, report)
+    }
+
+    struct CancelNow;
+
+    impl Report for CancelNow {
+        fn progress(&self, _: Stage, _: u64, _: u64) {}
+        fn warn(&self, _: Warning) {}
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn matching_stops_when_cancelled() {
+        let o = opts(FillMode::Solid, None, None);
+        assert!(matches!(
+            build(false, &o, &CancelNow),
+            Err(CanteraError::Cancelled)
+        ));
     }
 
     #[test]

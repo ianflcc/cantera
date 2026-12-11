@@ -21,7 +21,7 @@ pub use blocks::{build_palette, BlockColor, BlockTable, Palette, PaletteSource, 
 pub use error::{CanteraError, Result};
 pub use export::OutputFormat;
 pub use grid::{BlockGrid, FillMode, GridOptions};
-pub use report::{CollectReport, NoReport, Report, Stage, Warning};
+pub use report::{format_count, CollectReport, NoReport, Report, Stage, Warning};
 pub use transform::{SizeSpec, Up};
 
 use glam::UVec3;
