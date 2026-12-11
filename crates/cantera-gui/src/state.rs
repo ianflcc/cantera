@@ -2,6 +2,7 @@
 //! its edits and history, and the messages to show. No egui here.
 
 use crate::jobs::{Converted, Job};
+use crate::project_file::ProjectFile;
 use cantera_core::version::McVersion;
 use cantera_core::{
     format_count, BlockTable, CanteraError, Edit, EditStack, EditedGrid, GridParams, ModelParams,
@@ -55,6 +56,8 @@ pub struct Project {
     pub total: u64,
     counts_revision: Option<u64>,
     geometry: Option<Geometry>,
+    /// Edits of a loaded project, put back when its model arrives.
+    pending_edits: Option<Vec<(UVec3, String)>>,
 }
 
 impl Project {
@@ -77,7 +80,32 @@ impl Project {
             total: 0,
             counts_revision: None,
             geometry: None,
+            pending_edits: None,
         }
+    }
+
+    /// The project as a file; `None` until a model is shown.
+    pub fn to_file(&self, active: Option<String>) -> Option<ProjectFile> {
+        Some(ProjectFile::new(
+            self.path.clone()?,
+            self.model.clone(),
+            self.grid.clone(),
+            active,
+            self.edited.as_ref()?,
+        ))
+    }
+
+    /// Takes the settings of a saved project. Its edits go back on the
+    /// grid that the next conversion of its model produces (the caller
+    /// starts that conversion).
+    pub fn load_project(&mut self, file: &ProjectFile) {
+        self.path = Some(file.path.clone());
+        self.model = file.model.clone();
+        self.grid = file.grid.clone();
+        self.pending_edits = Some(file.edits().map(|(p, id)| (p, id.to_string())).collect());
+        // Whatever is shown now is replaced, never rebased.
+        self.geometry = None;
+        self.history.clear();
     }
 
     /// Recounts the blocks when the grid changed since the last call; a
@@ -95,7 +123,8 @@ impl Project {
         self.counts_revision = Some(self.revision);
     }
 
-    fn edit_count(&self) -> usize {
+    /// Edits that would be lost by replacing the shown grid.
+    pub fn edit_count(&self) -> usize {
         let cells = self.edited.as_ref().map_or(0, EditedGrid::overlay_len);
         if cells == 0 {
             0
@@ -143,7 +172,17 @@ impl Project {
                 }
             }
         }
-        self.edited = Some(EditedGrid::new(c.base));
+        let mut edited = EditedGrid::new(c.base);
+        if let Some(edits) = self.pending_edits.take() {
+            let set = edited.restore_overlay(edits.iter().map(|(p, id)| (*p, id.as_str())));
+            if set < edits.len() {
+                self.notices.push(format!(
+                    "{} saved edits fell outside the model and were skipped",
+                    edits.len() - set
+                ));
+            }
+        }
+        self.edited = Some(edited);
         self.history.clear();
         self.unsaved = false;
         self.geometry = Some(geometry);
@@ -231,6 +270,20 @@ impl Project {
         Ok(Job::Export {
             grid: grid.clone(),
             mc,
+            path,
+            revision: self.revision,
+        })
+    }
+
+    /// The job that saves the project to `path`.
+    pub fn save_job(&self, path: PathBuf, active: Option<String>) -> cantera_core::Result<Job> {
+        let file = self.to_file(active).ok_or_else(|| {
+            CanteraError::Io(std::io::Error::other(
+                "nothing to save yet; open a model first",
+            ))
+        })?;
+        Ok(Job::SaveProject {
+            file: Box::new(file),
             path,
             revision: self.revision,
         })
@@ -351,6 +404,7 @@ mod tests {
 
     fn project_with(base: Arc<BlockGrid>) -> Project {
         let mut p = Project::new(model(4), GridParams::default());
+        p.path = Some("a.stl".into());
         assert!(matches!(
             p.apply(1, converted("a.stl", 4, base, &[STONE])),
             Applied::Fresh
@@ -658,6 +712,66 @@ mod tests {
         let lite = dir.path().join("out.litematic");
         export_to(&p, &lite);
         assert_eq!(litematic_names(&lite), (m.size, expected));
+    }
+
+    #[test]
+    fn saved_project_comes_back_with_its_edits() {
+        let mut p = project_with(solid(3, STONE));
+        paint(&mut p, UVec3::ONE, GOLD);
+        paint(&mut p, UVec3::new(2, 2, 2), DIRT);
+        let file = p.to_file(Some(DIRT.into())).unwrap();
+        assert_eq!(file.path, Path::new("a.stl"));
+
+        let mut q = Project::new(model(8), GridParams::default());
+        q.load_project(&file);
+        assert_eq!(q.path.as_deref(), Some(Path::new("a.stl")));
+        assert_eq!(q.model, model(4));
+        let applied = q.apply(1, converted("a.stl", 4, solid(3, STONE), &[STONE]));
+        assert!(matches!(applied, Applied::Fresh));
+        assert_eq!(name_at(&q, UVec3::ONE), GOLD);
+        assert_eq!(name_at(&q, UVec3::new(2, 2, 2)), DIRT);
+        assert_eq!(name_at(&q, UVec3::ZERO), STONE);
+        assert!(!q.unsaved, "just loaded");
+        assert!(q.notices.is_empty());
+        // The edits are applied once, not on every later conversion.
+        let again = q.apply(2, converted("a.stl", 4, solid(3, STONE), &[STONE]));
+        assert!(matches!(again, Applied::Rebased));
+    }
+
+    #[test]
+    fn loading_replaces_even_the_same_model() {
+        let mut p = project_with(solid(2, STONE));
+        paint(&mut p, UVec3::ZERO, DIRT);
+        let file = p.to_file(None).unwrap();
+        paint(&mut p, UVec3::ONE, GOLD);
+        p.load_project(&file);
+        let applied = p.apply(2, converted("a.stl", 4, solid(2, STONE), &[STONE]));
+        assert!(matches!(applied, Applied::Fresh));
+        assert_eq!(name_at(&p, UVec3::ZERO), DIRT);
+        assert_eq!(name_at(&p, UVec3::ONE), STONE, "the later edit is gone");
+    }
+
+    #[test]
+    fn edits_outside_a_smaller_model_are_skipped_with_a_notice() {
+        let mut p = project_with(solid(3, STONE));
+        paint(&mut p, UVec3::new(2, 2, 2), DIRT);
+        paint(&mut p, UVec3::ZERO, GOLD);
+        let file = p.to_file(None).unwrap();
+        let mut q = Project::new(model(4), GridParams::default());
+        q.load_project(&file);
+        q.apply(1, converted("a.stl", 4, solid(2, STONE), &[STONE]));
+        assert_eq!(name_at(&q, UVec3::ZERO), GOLD);
+        assert_eq!(
+            q.notices,
+            ["1 saved edits fell outside the model and were skipped"]
+        );
+    }
+
+    #[test]
+    fn nothing_to_save_without_a_grid() {
+        let p = Project::new(model(4), GridParams::default());
+        assert!(p.to_file(None).is_none());
+        assert!(p.save_job("x.cantera".into(), None).is_err());
     }
 
     #[test]

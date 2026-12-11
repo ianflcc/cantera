@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod jobs;
+pub mod project_file;
 pub mod settings;
 pub mod startup;
 pub mod state;

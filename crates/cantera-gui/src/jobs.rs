@@ -4,6 +4,7 @@
 //! each lane are delivered, and older jobs are told to stop through
 //! `Report::is_cancelled`.
 
+use crate::project_file::{self, ProjectFile};
 use cantera_core::colorgen::build_table;
 use cantera_core::export::write_file;
 use cantera_core::version::McVersion;
@@ -41,6 +42,12 @@ pub enum Job {
         path: PathBuf,
         revision: u64,
     },
+    /// Writes a `.cantera` project.
+    SaveProject {
+        file: Box<ProjectFile>,
+        path: PathBuf,
+        revision: u64,
+    },
 }
 
 impl Job {
@@ -50,6 +57,7 @@ impl Job {
             Job::Textures { .. } => 1,
             Job::BuildColors { .. } => 2,
             Job::Export { .. } => 3,
+            Job::SaveProject { .. } => 4,
         }
     }
 }
@@ -72,6 +80,7 @@ pub enum Output {
     Textures(Vec<(String, Option<BlockFaces>)>),
     ColorsBuilt(PathBuf),
     Exported { path: PathBuf, revision: u64 },
+    Saved { path: PathBuf, revision: u64 },
 }
 
 pub enum Event {
@@ -95,7 +104,7 @@ impl Event {
     }
 }
 
-const LANES: usize = 4;
+const LANES: usize = 5;
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
@@ -228,6 +237,14 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             write_file(&grid.materialize(), mc, &path)?;
             report.progress(Stage::Export, 1, 1);
             Ok(Output::Exported { path, revision })
+        }
+        Job::SaveProject {
+            file,
+            path,
+            revision,
+        } => {
+            project_file::write(&file, &path)?;
+            Ok(Output::Saved { path, revision })
         }
     }
 }
@@ -569,6 +586,32 @@ mod tests {
             _ => panic!("expected an export"),
         }
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn save_project_job_writes_a_readable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Worker::spawn(Box::new(|| {}));
+        let file = ProjectFile {
+            format: 1,
+            path: "a.stl".into(),
+            model: ModelParams::default(),
+            grid: GridParams::default(),
+            active: None,
+            palette: vec!["minecraft:stone".into()],
+            cells: vec![[0, 0, 0, 0]],
+        };
+        let path = dir.path().join("p.cantera");
+        w.submit(Job::SaveProject {
+            file: Box::new(file.clone()),
+            path: path.clone(),
+            revision: 3,
+        });
+        match done(&mut w).1.unwrap() {
+            Output::Saved { path: p, revision } => assert_eq!((p, revision), (path.clone(), 3)),
+            _ => panic!("expected a save"),
+        }
+        assert_eq!(project_file::read(&path).unwrap(), file);
     }
 
     #[test]

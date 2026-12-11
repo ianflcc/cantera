@@ -2,6 +2,7 @@
 //! `state`, `jobs` and `view`; this file only wires them to egui.
 
 use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
+use crate::project_file;
 use crate::settings::{
     default_minecraft_dirs, find_jars_last_played_first, game_version, Autosave, JarCandidate,
     Settings, STORAGE_KEY,
@@ -28,6 +29,12 @@ use std::time::{Duration, Instant};
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const GRAY: [u8; 3] = [128, 128, 128];
 const MODEL_EXTENSIONS: [&str; 4] = ["glb", "gltf", "obj", "stl"];
+const OPEN_EXTENSIONS: [&str; 5] = ["glb", "gltf", "obj", "stl", project_file::EXTENSION];
+
+fn is_project(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(project_file::EXTENSION))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SizeMode {
@@ -36,9 +43,12 @@ enum SizeMode {
     Scale,
 }
 
-/// A conversion waiting for the user to accept losing edits.
+/// A conversion (or a project to open) waiting for the user to accept
+/// losing edits.
 struct Confirm {
     edits: usize,
+    /// The project file to open once accepted; `None` for a conversion.
+    then: Option<PathBuf>,
 }
 
 struct Meshed {
@@ -55,6 +65,10 @@ pub struct CanteraApp {
     colors_gen: u64,
     export_gen: u64,
     exporting: bool,
+    save_gen: u64,
+    saving: bool,
+    /// Where the project was last saved or opened from.
+    project_path: Option<PathBuf>,
     /// A full re-mesh is running; edits wait for it instead of racing it.
     meshing: bool,
     debounce: Debouncer<()>,
@@ -145,6 +159,9 @@ impl CanteraApp {
             ctx: cc.egui_ctx.clone(),
             export_gen: 0,
             exporting: false,
+            save_gen: 0,
+            saving: false,
+            project_path: None,
             meshing: false,
             project: Project::new(model.clone(), settings.grid.clone()),
             worker,
@@ -261,7 +278,7 @@ impl CanteraApp {
         };
         if !confirmed {
             if let Some(edits) = self.project.discards_edits(&path, &self.project.model) {
-                self.confirm = Some(Confirm { edits });
+                self.confirm = Some(Confirm { edits, then: None });
                 return;
             }
         }
@@ -280,8 +297,77 @@ impl CanteraApp {
     }
 
     fn open(&mut self, path: PathBuf) {
+        if is_project(&path) {
+            self.open_project(path, false);
+            return;
+        }
         self.project.path = Some(path);
         self.request_convert(false);
+    }
+
+    /// Replaces everything with a saved project, asking first when there
+    /// are edits that were not saved.
+    fn open_project(&mut self, path: PathBuf, confirmed: bool) {
+        if !confirmed && self.project.unsaved {
+            let edits = self.project.edit_count();
+            self.confirm = Some(Confirm {
+                edits,
+                then: Some(path),
+            });
+            return;
+        }
+        match project_file::read(&path) {
+            Ok(file) => {
+                self.project.load_project(&file);
+                self.project.error = None;
+                self.active = file.active;
+                self.selected = None;
+                self.sync_size_widgets();
+                self.interior_text = self.project.grid.interior.clone().unwrap_or_default();
+                self.block_text = self.project.grid.block.clone().unwrap_or_default();
+                self.remember_dir(&path);
+                self.project_path = Some(path);
+                self.request_convert(true);
+            }
+            Err(e) => self.project.error = error_message(&e),
+        }
+    }
+
+    /// Saves to the project's file, or asks for one (always when `ask`).
+    fn save_project(&mut self, ask: bool) {
+        if self.project.edited.is_none() || self.saving {
+            return;
+        }
+        let path = match (&self.project_path, ask) {
+            (Some(p), false) => p.clone(),
+            _ => {
+                let stem = self
+                    .project
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "cantera".into());
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter("cantera project", &[project_file::EXTENSION])
+                    .set_file_name(format!("{stem}.{}", project_file::EXTENSION));
+                if let Some(dir) = &self.last_dir {
+                    dialog = dialog.set_directory(dir);
+                }
+                let Some(path) = dialog.save_file() else {
+                    return;
+                };
+                self.remember_dir(&path);
+                path
+            }
+        };
+        match self.project.save_job(path, self.active.clone()) {
+            Ok(job) => {
+                self.save_gen = self.worker.submit(job);
+                self.saving = true;
+            }
+            Err(e) => self.project.error = error_message(&e),
+        }
     }
 
     fn handle_events(&mut self, ctx: &egui::Context) {
@@ -328,8 +414,16 @@ impl CanteraApp {
                         self.exporting = false;
                         self.project.exported(revision);
                     }
+                    Ok(Output::Saved { path, revision }) => {
+                        self.saving = false;
+                        self.project.exported(revision);
+                        self.project_path = Some(path);
+                    }
                     Err(e) => {
-                        if gen == self.export_gen {
+                        if gen == self.save_gen {
+                            self.saving = false;
+                            self.project.error = error_message(&e);
+                        } else if gen == self.export_gen {
                             self.exporting = false;
                             self.project.error = error_message(&e);
                         } else if gen == self.convert_gen {
@@ -715,6 +809,19 @@ impl CanteraApp {
                 if ui.button("Open… (Ctrl+O)").clicked() {
                     self.pick_model();
                 }
+                let can_save = self.project.edited.is_some() && !self.saving;
+                if ui
+                    .add_enabled(can_save, egui::Button::new("Save project (Ctrl+S)"))
+                    .clicked()
+                {
+                    self.save_project(false);
+                }
+                if ui
+                    .add_enabled(can_save, egui::Button::new("Save project as…"))
+                    .clicked()
+                {
+                    self.save_project(true);
+                }
                 let can_export = self.project.edited.is_some() && !self.exporting;
                 if ui
                     .add_enabled(can_export, egui::Button::new("Export… (Ctrl+E)"))
@@ -750,7 +857,10 @@ impl CanteraApp {
     }
 
     fn pick_model(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter("3D model", &MODEL_EXTENSIONS);
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("3D model or cantera project", &OPEN_EXTENSIONS)
+            .add_filter("3D model", &MODEL_EXTENSIONS)
+            .add_filter("cantera project", &[project_file::EXTENSION]);
         if let Some(dir) = &self.last_dir {
             dialog = dialog.set_directory(dir);
         }
@@ -1414,11 +1524,17 @@ impl CanteraApp {
             return;
         };
         let edits = confirm.edits;
+        let opening = confirm.then.is_some();
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("confirm-discard")).show(ctx, |ui| {
             ui.heading("Discard edits?");
             let noun = if edits == 1 { "edit" } else { "edits" };
-            ui.label(format!("Changing the size discards {edits} {noun}."));
+            let what = if opening {
+                "Opening another project"
+            } else {
+                "Changing the size"
+            };
+            ui.label(format!("{what} discards {edits} {noun}."));
             ui.horizontal(|ui| {
                 if ui.button("Discard").clicked() {
                     choice = Some(true);
@@ -1429,14 +1545,16 @@ impl CanteraApp {
             });
         });
         match choice {
-            Some(true) => {
-                self.confirm = None;
-                self.request_convert(true);
-            }
+            Some(true) => match self.confirm.take().and_then(|c| c.then) {
+                Some(path) => self.open_project(path, true),
+                None => self.request_convert(true),
+            },
             Some(false) => {
-                self.confirm = None;
-                (self.project.path, self.project.model) = self.committed.clone();
-                self.sync_size_widgets();
+                let was_opening = self.confirm.take().is_some_and(|c| c.then.is_some());
+                if !was_opening {
+                    (self.project.path, self.project.model) = self.committed.clone();
+                    self.sync_size_widgets();
+                }
             }
             None => {}
         }
@@ -1454,6 +1572,10 @@ impl CanteraApp {
         let export = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::E);
         if ctx.input_mut(|i| i.consume_shortcut(&open)) {
             self.pick_model();
+        }
+        let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+        if ctx.input_mut(|i| i.consume_shortcut(&save)) {
+            self.save_project(false);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&export))
             && self.project.edited.is_some()
