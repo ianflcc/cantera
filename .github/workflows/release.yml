@@ -1,0 +1,62 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds both programs on each system and
+# attaches them to a GitHub release: a zip (Windows) or tar.gz (Linux, macOS)
+# with `cantera` and `cantera-gui`, plus an installer for Windows.
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-latest, ext: .exe, archive: zip }
+          - { name: linux-x64, os: ubuntu-latest, ext: "", archive: tar.gz }
+          - { name: macos-arm64, os: macos-latest, ext: "", archive: tar.gz }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux GUI libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libssl-dev
+      - name: Build
+        run: cargo build --release --locked -p cantera-cli -p cantera-gui
+      - name: Package
+        shell: bash
+        run: |
+          dir="cantera-${{ github.ref_name }}-${{ matrix.name }}"
+          mkdir "$dir"
+          cp "target/release/cantera${{ matrix.ext }}" "target/release/cantera-gui${{ matrix.ext }}" "$dir/"
+          cp README.md LICENSE-MIT LICENSE-APACHE "$dir/"
+          if [ "${{ matrix.archive }}" = zip ]; then
+            7z a "$dir.zip" "$dir"
+          else
+            tar czf "$dir.tar.gz" "$dir"
+          fi
+          echo "ARCHIVE=$dir.${{ matrix.archive }}" >> "$GITHUB_ENV"
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          iscc /DAppVersion=$version /DOutputName=cantera-${{ github.ref_name }}-windows-x64-setup installer\cantera.iss
+          echo "INSTALLER=installer\Output\cantera-${{ github.ref_name }}-windows-x64-setup.exe" >> $env:GITHUB_ENV
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.ARCHIVE }}
+            ${{ env.INSTALLER }}
+          fail_on_unmatched_files: false

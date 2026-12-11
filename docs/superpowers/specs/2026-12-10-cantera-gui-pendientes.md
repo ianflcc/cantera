@@ -33,8 +33,20 @@
 1. Para que la use alguien que no programa: punto 1.1 (versión por defecto), 1.3 (sin bloqueos) y la CI; después, instaladores, porque sin ellos solo pueden usarla quienes tienen Rust instalado.
 2. La función nueva con más impacto: **guardar el proyecto**. Hoy, cerrar sin exportar pierde las ediciones.
 
-## Estado (2026-12-10, sesión en curso)
+## Estado (2026-12-11)
 
-Hecho: 1.1 (versión por defecto = la del primer `.jar`; la detección pone primero el `.jar` del último perfil jugado), 1.2 (ajustes guardados al cambiar), 1.4 (atlas con mipmaps), 1.5 (contorno de Place en la celda nueva), 1.6 (texturas de bloques nuevos de la tabla o la rejilla; las tablas de colores tienen su propio carril), 1.7 (buscador en Materials). De 1.3, solo la parte del núcleo: instantáneas baratas de `EditedGrid` (superposición copy-on-write), Replace rápido, `push_applied`, guardar/restaurar la superposición.
+Hecho todo lo de la lista salvo la **traducción** (2.3) y la **versión web** (3, último punto), que se dejaron fuera a propósito.
 
-Falta: 1.3 en la GUI (trabajos de edición y exportación en segundo plano, remallado asíncrono por chunk, caché de recuentos), toda la sección 2 (CI, error sin GPU, traducción) y la sección 3 salvo la web.
+- **1.3 Bloqueos.** La exportación y el guardado de proyectos son trabajos en segundo plano (carriles 3 y 4 de `jobs.rs`); la exportación guarda una instantánea de la rejilla y solo limpia «sin guardar» si no hubo ediciones después. El recuento de materiales se cachea por revisión (`Project::refresh_counts`). Una edición de más de 20 000 celdas (Replace, relleno de región, deshacer) remalla toda la rejilla en un hilo; las pequeñas siguen remallando solo los chunks tocados.
+- **2. Sin probar.**
+  - Error sin GPU: visto de verdad con `WGPU_BACKEND=metal` en Windows (mensaje en `stderr` y diálogo nativo); el texto vive en `startup::error_text`, con test.
+  - CI: el trabajo de Linux se reprodujo en un contenedor `rust:latest` con los mismos paquetes del workflow (fmt, clippy, tests). Windows se prueba a diario en local. macOS sigue sin probarse, y el workflow nunca se ha ejecutado en GitHub (no se ha hecho push).
+- **3. Funciones nuevas.**
+  - Abrir `.schem` (Sponge v2 y v3) y `.litematic` (varias regiones, tamaños negativos): `cantera_core::import`. Los estados de bloque se conservan en el id (`minecraft:oak_stairs[facing=east,half=bottom]`) y los exportadores los escriben de vuelta. Las entidades de bloque (cofres, carteles) no se conservan y se avisa.
+  - Guardar proyecto: `.cantera` (JSON comprimido: ruta del modelo, ajustes y ediciones). Ctrl+S, File → Open… y arrastrar un `.cantera`.
+  - Bloques no cúbicos en la vista previa: losas, escaleras (según `facing` y `half`), plantas, vallas, paneles, muros, alfombras, nieve y antorchas; las esquinas de escalera y las conexiones de vallas se dibujan simplificadas. Hierba y hojas con el tinte del bioma por defecto. Los bloques sin textura propia usan la del bloque completo (`oak_stairs` → `oak_planks`).
+  - Edición por regiones: herramienta Select (dos esquinas o coordenadas), relleno, vaciado, hueco y reemplazo dentro de la región; pinceles cúbicos y esféricos de hasta 17×17×17 y simetría en X, Y, Z.
+  - Superponer el modelo original (View → Show original model; hasta 1 millón de triángulos, el resto se salta uniformemente).
+  - Binarios publicados: `release.yml` (al empujar una etiqueta `v*`) y `installer/cantera.iss` para el instalador de Windows. Sin probar en GitHub; la compilación `--release --locked` sí se probó en local.
+
+Pendiente de verdad: traducción, versión web, y ver el flujo de publicación ejecutarse una vez en GitHub.

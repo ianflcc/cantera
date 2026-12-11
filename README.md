@@ -14,14 +14,21 @@ closest to each part of the surface, and writes a **`.schem`** (Sponge v2) or
 
 ## Install
 
-You need a recent [Rust toolchain](https://rustup.rs/). From a checkout of this
-repository:
+**Prebuilt:** download the latest release from the repository's *Releases*
+page: a `.zip` (Windows) or `.tar.gz` (Linux, macOS) with the `cantera`
+command-line tool and the `cantera-gui` desktop app, or on Windows the
+`-setup.exe` installer (it can also add `cantera` to your `PATH`). On macOS
+the first start of a downloaded binary needs *right-click → Open*, because it
+is not signed.
+
+**From source:** you need a recent [Rust toolchain](https://rustup.rs/). From a
+checkout of this repository:
 
 ```sh
 cargo install --path crates/cantera-cli
 ```
 
-This puts a `cantera` binary on your `PATH`. (Prebuilt binaries are planned.)
+This puts a `cantera` binary on your `PATH`.
 
 ## Quick start
 
@@ -114,22 +121,40 @@ cantera-gui            # or: cantera-gui house.glb
 ```
 
 - Open a model (File → Open…, `Ctrl+O`, or drop it on the window) and the
-  preview appears in a few seconds. Size, palette, fill and the other `convert`
+  preview appears in a few seconds. You can also open an existing `.schem` or
+  `.litematic` to edit it (its block states, such as stairs' direction, are
+  kept) and a saved project (below). Size, palette, fill and the other `convert`
   options are in the left panel; the preview updates as you change them.
 - The **Materials** panel lists every block with its count. Select one to
   **Replace…** it everywhere, **Exclude** it from the palette, or
   **Highlight** it in the preview. **Copy list** puts the list on the clipboard.
-- Edit single blocks with the toolbar: **Place** (`1`), **Remove** (`2`),
-  **Paint** (`3`) and **Eyedropper** (`4`); `Esc` goes back to orbiting.
+- Edit blocks with the toolbar: **Place** (`1`), **Remove** (`2`),
+  **Paint** (`3`), **Eyedropper** (`4`) and **Select** (`5`); `Esc` goes back
+  to orbiting. Place, Remove and Paint take a **Brush** (up to 17×17×17, cube
+  or sphere) and **Mirror** across X, Y or Z.
   `Ctrl+Z` / `Ctrl+Y` undo and redo. Drag to orbit, right-drag to pan, scroll
   to zoom, `F` to frame the model.
+- **Select** marks a box with two clicks (or type its corners); then **Fill**
+  it with the active block, **Clear** it, **Hollow** it, or **Replace** the
+  block selected in Materials by the active one inside the box.
+- **View → Show original model** draws the 3D model over the blocks, to see
+  where the build differs from it.
 - **Export…** (`Ctrl+E`) writes exactly what the preview shows, edits
-  included, as `.schem` or `.litematic`.
+  included, as `.schem` or `.litematic`, in the background. It targets the
+  version of your game by default.
+- **Save project** (`Ctrl+S`) writes a `.cantera` file with the model, the
+  settings and your edits, so you can pick the work up another day (File →
+  Open…). It stores the model's path, not the model.
 - With a client jar configured (it is detected on first start, or set in
   File → Settings…), blocks show their real game textures, read from your own
   files; nothing from Mojang is bundled. Without one the preview uses flat
   colors. Settings also has **Generate from my jars…**, the same as
   `cantera colors build`.
+
+The preview draws slabs, stairs, plants, fences, panes, carpets and snow
+with their shape, and grass and leaves in the default biome's green. It
+shows stairs and slabs as in the file; corner stairs and fence connections
+are drawn simplified.
 
 The app needs a GPU supported by wgpu (Vulkan, Metal, DirectX 12 or OpenGL).
 
@@ -154,8 +179,9 @@ kept; glass, leaves, stairs, gravity blocks and similar are left out.
 
 ## Limitations
 
-- Java Edition 1.20 and newer only. Blocks are placed with their default state
-  (no stairs, slabs or rotated logs yet).
+- Java Edition 1.20 and newer only. Converting a model places blocks with
+  their default state; stairs, slabs and rotated blocks only come from opening
+  a schematic. Chests' contents and other block entities are not kept.
 - No dithering.
 - Very large builds are refused above 2^28 blocks; lower `--size`. Models taller
   than 384 blocks convert with a warning.
