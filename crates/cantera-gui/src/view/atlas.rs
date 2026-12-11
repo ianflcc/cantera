@@ -93,12 +93,11 @@ impl Atlas {
                     let ty = (y + tile - margin) % tile;
                     let sx = (tx * tex.width / tile).min(tex.width.saturating_sub(1));
                     let sy = (ty * tex.height / tile).min(tex.height.saturating_sub(1));
-                    let mut p = tex
+                    let p = tex
                         .rgba
                         .get((sy * tex.width + sx) as usize)
                         .copied()
                         .unwrap_or([255, 0, 255, 255]);
-                    p[3] = 255;
                     let at = (((oy + y) * side + ox + x) * 4) as usize;
                     rgba[at..at + 4].copy_from_slice(&p);
                 }
@@ -282,8 +281,8 @@ mod tests {
         assert_eq!(px(&a, x, y - 1), pc, "top margin is the bottom row");
         assert_eq!(
             px(&a, x - 1, y - 1),
-            [40, 0, 0, 255],
-            "corner; alpha opaque"
+            pd,
+            "corner; the alpha is kept for cutouts"
         );
         assert_eq!(px(&a, x + 2, y + 2), pa, "bottom-right margin wraps");
     }

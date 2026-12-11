@@ -61,6 +61,11 @@ enum Cube {
     Column,
     BottomTop,
     Full,
+    /// Every face shows this texture variable (plants, thin blocks).
+    Single(&'static str),
+    /// A model whose first element is a full cube: the texture of each face
+    /// sits in the variables `__f0`..`__f5` (see [`resolve_model`]).
+    Elements,
 }
 
 fn cube_kind(parent: &str) -> Option<Cube> {
@@ -73,10 +78,28 @@ fn cube_kind(parent: &str) -> Option<Cube> {
     }
 }
 
+/// Like [`cube_kind`], plus the models of blocks that are not cubes but
+/// have a texture worth showing in the preview.
+fn preview_kind(parent: &str) -> Option<Cube> {
+    cube_kind(parent).or(match parent {
+        "block/slab" | "block/slab_top" | "block/stairs" | "block/inner_stairs"
+        | "block/outer_stairs" => Some(Cube::BottomTop),
+        "block/cross" | "block/tinted_cross" => Some(Cube::Single("cross")),
+        "block/carpet" => Some(Cube::Single("wool")),
+        "block/fence_post" => Some(Cube::Single("texture")),
+        "block/template_wall_post" => Some(Cube::Single("wall")),
+        "block/template_glass_pane_post" => Some(Cube::Single("pane")),
+        "block/template_torch" => Some(Cube::Single("torch")),
+        _ => None,
+    })
+}
+
 /// Texture variable of each face, in the order +X, -X, +Y, -Y, +Z, -Z
 /// (east, west, up, down, south, north).
 fn faces(cube: Cube) -> [&'static str; 6] {
     match cube {
+        Cube::Single(variable) => [variable; 6],
+        Cube::Elements => ["__f0", "__f1", "__f2", "__f3", "__f4", "__f5"],
         Cube::All => ["all"; 6],
         Cube::Column => ["side", "side", "end", "end", "side", "side"],
         Cube::BottomTop => ["side", "side", "top", "bottom", "side", "side"],
@@ -106,9 +129,70 @@ fn blockstate_model(json: &Value) -> Option<String> {
     Some(first.get("model")?.as_str()?.to_string())
 }
 
+/// When the first element of `model` is a full cube, stores the texture
+/// reference of each face (+X, -X, +Y, -Y, +Z, -Z) under `__f0`..`__f5`
+/// (unless a child model already set it) and returns `true`.
+fn full_cube_faces(model: &Value, textures: &mut HashMap<String, String>) -> bool {
+    let Some(element) = model
+        .get("elements")
+        .and_then(Value::as_array)
+        .and_then(|e| e.first())
+    else {
+        return false;
+    };
+    let corner = |key: &str| -> Option<Vec<f64>> {
+        element
+            .get(key)?
+            .as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect()
+    };
+    if corner("from") != Some(vec![0.0; 3]) || corner("to") != Some(vec![16.0; 3]) {
+        return false;
+    }
+    let sides = ["east", "west", "up", "down", "south", "north"];
+    let faces = element.get("faces");
+    let found: Vec<Option<&str>> = sides
+        .iter()
+        .map(|side| faces?.get(side)?.get("texture")?.as_str())
+        .collect();
+    if found.iter().any(Option::is_none) {
+        return false;
+    }
+    for (i, texture) in found.into_iter().flatten().enumerate() {
+        textures
+            .entry(format!("__f{i}"))
+            .or_insert_with(|| texture.to_string());
+    }
+    true
+}
+
+/// The model of any state, for the preview: the default one when there
+/// is, else the first variant or the first part of a multipart state.
+fn preview_model(json: &Value) -> Option<String> {
+    if let Some(model) = blockstate_model(json) {
+        return Some(model);
+    }
+    let entry = match json.get("variants").and_then(Value::as_object) {
+        Some(variants) => variants.get("").or_else(|| variants.values().next())?,
+        None => json.get("multipart")?.as_array()?.first()?.get("apply")?,
+    };
+    let first = match entry {
+        Value::Array(list) => list.first()?,
+        single => single,
+    };
+    Some(first.get("model")?.as_str()?.to_string())
+}
+
 /// Follows the `parent` chain to a known cube model, collecting texture
 /// variables (a child overrides its parent).
-fn resolve_model(layers: &mut Layers, model: &str) -> Option<(Cube, HashMap<String, String>)> {
+fn resolve_model(
+    layers: &mut Layers,
+    model: &str,
+    kind: fn(&str) -> Option<Cube>,
+    elements: bool,
+) -> Option<(Cube, HashMap<String, String>)> {
     let mut textures = HashMap::new();
     let mut current = strip_minecraft(model).to_string();
     for _ in 0..MAX_CHAIN {
@@ -125,8 +209,11 @@ fn resolve_model(layers: &mut Layers, model: &str) -> Option<(Cube, HashMap<Stri
                 }
             }
         }
+        if elements && full_cube_faces(&json, &mut textures) {
+            return Some((Cube::Elements, textures));
+        }
         let parent = strip_minecraft(json.get("parent")?.as_str()?);
-        if let Some(cube) = cube_kind(parent) {
+        if let Some(cube) = kind(parent) {
             return Some((cube, textures));
         }
         current = parent.to_string();
@@ -158,7 +245,27 @@ fn texture_path(reference: &str) -> String {
 pub(crate) fn face_textures(layers: &mut Layers, block: &str) -> Option<[String; 6]> {
     let name = strip_minecraft(block);
     let state = layers.json(&format!("{BLOCKSTATES}{name}.json"))?;
-    let (cube, textures) = resolve_model(layers, &blockstate_model(&state)?)?;
+    let model = blockstate_model(&state)?;
+    face_paths(layers, &model, cube_kind, false)
+}
+
+/// Like [`face_textures`], but also for slabs, stairs, plants, carpets,
+/// fences and the like (whichever state comes first), so the preview can
+/// show something closer to the game. Never used for colors.
+pub(crate) fn preview_face_textures(layers: &mut Layers, block: &str) -> Option<[String; 6]> {
+    let name = strip_minecraft(block);
+    let state = layers.json(&format!("{BLOCKSTATES}{name}.json"))?;
+    let model = preview_model(&state)?;
+    face_paths(layers, &model, preview_kind, true)
+}
+
+fn face_paths(
+    layers: &mut Layers,
+    model: &str,
+    kind: fn(&str) -> Option<Cube>,
+    elements: bool,
+) -> Option<[String; 6]> {
+    let (cube, textures) = resolve_model(layers, model, kind, elements)?;
     let mut out: [String; 6] = Default::default();
     for (slot, face) in out.iter_mut().zip(faces(cube)) {
         *slot = texture_path(&resolve_texture(&textures, face)?);

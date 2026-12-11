@@ -1,7 +1,7 @@
 //! Game textures for previews, read at run time from the user's own client
 //! jars and resource packs (nothing from Mojang ships with cantera).
 
-use crate::assets::{err, face_textures, open_zip, read_version, Layers};
+use crate::assets::{err, face_textures, open_zip, preview_face_textures, read_version, Layers};
 use crate::error::Result;
 use crate::mesh::Texture;
 use std::collections::HashMap;
@@ -84,6 +84,18 @@ impl TextureLibrary {
     /// missing or unreadable.
     pub fn faces(&mut self, block_id: &str) -> Option<BlockFaces> {
         let paths = face_textures(&mut self.layers, block_id)?;
+        self.load(paths)
+    }
+
+    /// Like [`TextureLibrary::faces`], but also for blocks that are not
+    /// cubes (slabs, stairs, plants, carpets, fences...): the textures of
+    /// their first state, for drawing them in a preview.
+    pub fn preview_faces(&mut self, block_id: &str) -> Option<BlockFaces> {
+        let paths = preview_face_textures(&mut self.layers, block_id)?;
+        self.load(paths)
+    }
+
+    fn load(&mut self, paths: [String; 6]) -> Option<BlockFaces> {
         let mut faces = Vec::with_capacity(6);
         for path in paths {
             let texture = match self.cache.get(&path) {
@@ -208,6 +220,126 @@ mod tests {
             let mut lib = TextureLibrary::open(&jars, &[]).unwrap();
             assert_eq!(pixel(&lib.faces("stone").unwrap().faces[0]), [2, 2, 2, 255]);
         }
+    }
+
+    /// A jar with a slab (first state is `type=bottom`), a plant and a fence.
+    fn shapes_jar(dir: &Path) -> PathBuf {
+        let mut z = Zip::new();
+        z.version("1.21.4", 4189);
+        z.cube_all("oak_planks", solid(2, 2, [160, 130, 80, 255]));
+        z.file(
+            "assets/minecraft/blockstates/oak_slab.json",
+            br#"{"variants":{"type=bottom":{"model":"minecraft:block/oak_slab"},
+                "type=double":{"model":"minecraft:block/oak_planks"}}}"#,
+        );
+        z.file(
+            "assets/minecraft/models/block/oak_slab.json",
+            br#"{"parent":"minecraft:block/slab","textures":{"bottom":"minecraft:block/oak_planks",
+                "top":"minecraft:block/oak_planks","side":"minecraft:block/oak_planks"}}"#,
+        );
+        z.file(
+            "assets/minecraft/blockstates/short_grass.json",
+            br#"{"variants":{"":{"model":"minecraft:block/short_grass"}}}"#,
+        );
+        z.file(
+            "assets/minecraft/models/block/short_grass.json",
+            br#"{"parent":"minecraft:block/tinted_cross","textures":{"cross":"minecraft:block/short_grass"}}"#,
+        );
+        z.file(
+            "assets/minecraft/textures/block/short_grass.png",
+            &solid(2, 2, [90, 90, 90, 255]),
+        );
+        z.file(
+            "assets/minecraft/blockstates/oak_fence.json",
+            br#"{"multipart":[{"apply":{"model":"minecraft:block/oak_fence_post"}},
+                {"when":{"north":"true"},"apply":{"model":"minecraft:block/oak_fence_side"}}]}"#,
+        );
+        z.file(
+            "assets/minecraft/models/block/oak_fence_post.json",
+            br#"{"parent":"minecraft:block/fence_post","textures":{"texture":"minecraft:block/oak_planks"}}"#,
+        );
+        z.finish(dir, "shapes.jar")
+    }
+
+    #[test]
+    fn preview_reads_cubes_written_as_elements() {
+        // Like the grass block: `block/block` plus one full-cube element.
+        let dir = tempfile::tempdir().unwrap();
+        let mut z = Zip::new();
+        z.version("1.21.4", 4189);
+        z.file(
+            "assets/minecraft/blockstates/grassy.json",
+            br#"{"variants":{"snowy=false":[{"model":"minecraft:block/grassy"},
+                {"model":"minecraft:block/grassy","y":90}]}}"#,
+        );
+        z.file(
+            "assets/minecraft/models/block/grassy.json",
+            br##"{"parent":"block/block","textures":{"bottom":"block/dirt","top":"block/grassy_top",
+                "side":"block/grassy_side"},
+                "elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+                  "down":{"texture":"#bottom"},"up":{"texture":"#top"},
+                  "north":{"texture":"#side"},"south":{"texture":"#side"},
+                  "west":{"texture":"#side"},"east":{"texture":"#side"}}}]}"##,
+        );
+        for (name, c) in [("dirt", 1u8), ("grassy_top", 2), ("grassy_side", 3)] {
+            z.file(
+                &format!("assets/minecraft/textures/block/{name}.png"),
+                &solid(2, 2, [c, c, c, 255]),
+            );
+        }
+        let jar = z.finish(dir.path(), "grassy.jar");
+        let mut lib = TextureLibrary::open(&[jar], &[]).unwrap();
+        assert!(
+            lib.faces("minecraft:grassy").is_none(),
+            "not a cube model for colors"
+        );
+        let f = lib.preview_faces("minecraft:grassy").unwrap();
+        let tones: Vec<u8> = f.faces.iter().map(|f| pixel(f)[0]).collect();
+        // +X, -X, +Y (top), -Y (bottom), +Z, -Z.
+        assert_eq!(tones, [3, 3, 2, 1, 3, 3]);
+    }
+
+    #[test]
+    fn a_partial_element_is_not_taken_for_a_cube() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut z = Zip::new();
+        z.version("1.21.4", 4189);
+        z.file(
+            "assets/minecraft/blockstates/half.json",
+            br#"{"variants":{"":{"model":"minecraft:block/half"}}}"#,
+        );
+        z.file(
+            "assets/minecraft/models/block/half.json",
+            br##"{"parent":"block/block","textures":{"t":"block/half"},
+                "elements":[{"from":[0,0,0],"to":[16,8,16],"faces":{
+                  "down":{"texture":"#t"},"up":{"texture":"#t"},"north":{"texture":"#t"},
+                  "south":{"texture":"#t"},"west":{"texture":"#t"},"east":{"texture":"#t"}}}]}"##,
+        );
+        let jar = z.finish(dir.path(), "half.jar");
+        let mut lib = TextureLibrary::open(&[jar], &[]).unwrap();
+        assert!(lib.preview_faces("minecraft:half").is_none());
+    }
+
+    #[test]
+    fn preview_faces_cover_shapes_the_color_table_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = TextureLibrary::open(&[shapes_jar(dir.path())], &[]).unwrap();
+        for id in [
+            "minecraft:oak_slab",
+            "minecraft:short_grass",
+            "minecraft:oak_fence",
+        ] {
+            assert!(lib.faces(id).is_none(), "{id} is not a plain cube");
+            assert!(lib.preview_faces(id).is_some(), "{id} has a preview");
+        }
+        let grass = lib.preview_faces("minecraft:short_grass").unwrap();
+        assert!(grass.faces.iter().all(|f| pixel(f) == [90, 90, 90, 255]));
+        // Plain cubes resolve the same either way.
+        assert_eq!(
+            lib.faces("minecraft:oak_planks").unwrap().faces[0].key,
+            lib.preview_faces("minecraft:oak_planks").unwrap().faces[0].key
+        );
+        assert!(lib.preview_faces("minecraft:nope").is_none());
     }
 
     #[test]

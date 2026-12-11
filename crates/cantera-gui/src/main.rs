@@ -1,5 +1,8 @@
 //! Desktop front end for cantera: preview, edit and export a model's blocks.
 
+// No console window behind the app on Windows; failures show in a dialog.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use cantera_gui::app::CanteraApp;
 use eframe::egui;
 use std::process::ExitCode;

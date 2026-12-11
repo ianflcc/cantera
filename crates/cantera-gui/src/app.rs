@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const GRAY: [u8; 3] = [128, 128, 128];
+/// Widest a block name gets in the Materials list, in points.
+const MATERIAL_NAME_WIDTH: f32 = 170.0;
 const MODEL_EXTENSIONS: [&str; 4] = ["glb", "gltf", "obj", "stl"];
 const SCHEMATIC_EXTENSIONS: [&str; 2] = ["schem", "litematic"];
 const OPEN_EXTENSIONS: [&str; 7] = [
@@ -1251,7 +1253,15 @@ impl CanteraApp {
                             ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
                         self.paint_swatch(ui, rect, id);
                         let selected = self.selected.as_deref() == Some(id.as_str());
-                        if ui.selectable_label(selected, short_id(id)).clicked() {
+                        // Block states make long ids: cut the name, show all on hover.
+                        let name = ui
+                            .scope(|ui| {
+                                ui.set_max_width(MATERIAL_NAME_WIDTH);
+                                ui.add(egui::Button::selectable(selected, short_id(id)).truncate())
+                            })
+                            .inner
+                            .on_hover_text(id);
+                        if name.clicked() {
                             clicked = Some(id.clone());
                         }
                         ui.weak(format_count(*n));

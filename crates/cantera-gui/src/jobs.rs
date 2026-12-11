@@ -260,7 +260,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                     }
                     report.progress(Stage::Load, i as u64, total);
                 }
-                let faces = lib.faces(&id);
+                let faces = lib.preview_faces(&id);
                 out.push((id, faces));
             }
             report.progress(Stage::Load, total, total);

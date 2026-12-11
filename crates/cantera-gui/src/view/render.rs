@@ -209,7 +209,12 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-    var c = textureSample(atlas, atlas_sampler, in.uv).rgb * in.shade;
+    let texel = textureSample(atlas, atlas_sampler, in.uv);
+    // Plants and leaves have holes: cut them out.
+    if (texel.a < 0.5) {
+        discard;
+    }
+    var c = texel.rgb * in.shade;
     if (in.block == u.highlight) {
         c = mix(c, vec3<f32>(1.0, 0.85, 0.1), 0.5);
     }
