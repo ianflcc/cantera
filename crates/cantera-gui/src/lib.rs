@@ -1,6 +1,7 @@
 //! Everything behind the cantera desktop app; `main.rs` only starts it.
 //! Modules other than `app` and `view::render` hold no egui/wgpu code.
 
+pub mod app;
 pub mod jobs;
 pub mod state;
 #[cfg(test)]

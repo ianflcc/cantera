@@ -1,0 +1,833 @@
+//! The window: menus, panels, viewport and dialogs. Domain logic lives in
+//! `state`, `jobs` and `view`; this file only wires them to egui.
+
+use crate::jobs::{Debouncer, Event, Job, Output, Worker};
+use crate::state::{error_message, materials_text, Applied, Project};
+use crate::view::atlas::{block_keys, flat_tile, Atlas};
+use crate::view::camera::OrbitCamera;
+use crate::view::mesher::{mesh_all, Quad};
+use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
+use cantera_core::{
+    format_count, version, BlockFaces, FillMode, GridParams, ModelParams, PaletteSource, SizeSpec,
+    Stage, Up, PRESETS,
+};
+use eframe::egui::{self, Color32, Rect, Sense};
+use eframe::egui_wgpu;
+use glam::{UVec3, Vec2};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+const DEBOUNCE: Duration = Duration::from_millis(200);
+const GRAY: [u8; 3] = [128, 128, 128];
+const MODEL_EXTENSIONS: [&str; 4] = ["glb", "gltf", "obj", "stl"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeMode {
+    Size,
+    Height,
+    Scale,
+}
+
+/// A conversion waiting for the user to accept losing edits.
+struct Confirm {
+    edits: usize,
+}
+
+struct Meshed {
+    gen: u64,
+    chunks: HashMap<UVec3, Vec<Quad>>,
+}
+
+pub struct CanteraApp {
+    project: Project,
+    worker: Worker,
+    convert_gen: u64,
+    assets_gen: u64,
+    debounce: Debouncer<()>,
+    /// Path and model of the last submitted conversion (to undo a refused change).
+    committed: (Option<PathBuf>, ModelParams),
+    confirm: Option<Confirm>,
+    camera: OrbitCamera,
+    render: Option<egui_wgpu::RenderState>,
+    faces: HashMap<String, Option<BlockFaces>>,
+    atlas: Option<Atlas>,
+    atlas_texture: Option<egui::TextureHandle>,
+    /// Atlas UVs of each face, per block ref of the edited grid.
+    uvs: Vec<[[f32; 4]; 6]>,
+    chunks: HashMap<UVec3, Vec<Quad>>,
+    mesh_gen: u64,
+    mesh_tx: Sender<Meshed>,
+    mesh_rx: Receiver<Meshed>,
+    progress: Option<(Stage, u64, u64)>,
+    busy: bool,
+    preview_limited: bool,
+    show_warnings: bool,
+    highlight: u32,
+    jars: Vec<PathBuf>,
+    packs: Vec<PathBuf>,
+    size_mode: SizeMode,
+    size_value: u32,
+    scale_value: f32,
+    interior_text: String,
+    block_text: String,
+}
+
+fn stage_label(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Load => "Loading model",
+        Stage::Sample => "Sampling surface",
+        Stage::Fill => "Filling interior",
+        Stage::Match => "Matching colors",
+        Stage::Export => "Writing file",
+    }
+}
+
+fn short_id(id: &str) -> &str {
+    id.strip_prefix("minecraft:").unwrap_or(id)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+impl CanteraApp {
+    pub fn new(cc: &eframe::CreationContext) -> Self {
+        let render = cc.wgpu_render_state.clone();
+        if let Some(rs) = &render {
+            let scene = SceneResources::new(rs);
+            rs.renderer.write().callback_resources.insert(scene);
+        }
+        let ctx = cc.egui_ctx.clone();
+        let worker = Worker::spawn(Box::new(move || ctx.request_repaint()));
+        let (mesh_tx, mesh_rx) = channel();
+        let model = ModelParams::default();
+        let mut app = CanteraApp {
+            project: Project::new(model.clone(), GridParams::default()),
+            worker,
+            convert_gen: 0,
+            assets_gen: 0,
+            debounce: Debouncer::new(DEBOUNCE),
+            committed: (None, model),
+            confirm: None,
+            camera: OrbitCamera::framing(UVec3::splat(16)),
+            render,
+            faces: HashMap::new(),
+            atlas: None,
+            atlas_texture: None,
+            uvs: Vec::new(),
+            chunks: HashMap::new(),
+            mesh_gen: 0,
+            mesh_tx,
+            mesh_rx,
+            progress: None,
+            busy: false,
+            preview_limited: false,
+            show_warnings: false,
+            highlight: NO_HIGHLIGHT,
+            jars: Vec::new(),
+            packs: Vec::new(),
+            size_mode: SizeMode::Size,
+            size_value: 64,
+            scale_value: 1.0,
+            interior_text: String::new(),
+            block_text: String::new(),
+        };
+        app.load_textures();
+        if let Some(path) = std::env::args_os().nth(1) {
+            app.open(PathBuf::from(path));
+        }
+        app
+    }
+
+    // ---- jobs ---------------------------------------------------------
+
+    fn load_textures(&mut self) {
+        if self.jars.is_empty() {
+            self.faces.clear();
+            return;
+        }
+        let table = match &self.project.table {
+            Some(t) => t.clone(),
+            None => match cantera_core::BlockTable::bundled() {
+                Ok(t) => std::sync::Arc::new(t),
+                Err(_) => return,
+            },
+        };
+        let ids = table.blocks.iter().map(|b| b.id.clone()).collect();
+        self.assets_gen = self.worker.submit(Job::Textures {
+            jars: self.jars.clone(),
+            packs: self.packs.clone(),
+            ids,
+        });
+    }
+
+    /// Submits a conversion of the current settings, asking first when it
+    /// would throw away edits.
+    fn request_convert(&mut self, confirmed: bool) {
+        self.debounce = Debouncer::new(DEBOUNCE);
+        let Some(path) = self.project.path.clone() else {
+            return;
+        };
+        if !confirmed {
+            if let Some(edits) = self.project.discards_edits(&path, &self.project.model) {
+                self.confirm = Some(Confirm { edits });
+                return;
+            }
+        }
+        self.committed = (Some(path.clone()), self.project.model.clone());
+        self.convert_gen = self.worker.submit(Job::Convert {
+            path,
+            model: self.project.model.clone(),
+            grid: self.project.grid.clone(),
+        });
+        self.busy = true;
+        self.progress = None;
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        self.project.path = Some(path);
+        self.request_convert(false);
+    }
+
+    fn handle_events(&mut self, ctx: &egui::Context) {
+        for event in self.worker.poll() {
+            match event {
+                Event::Progress {
+                    gen,
+                    stage,
+                    done,
+                    total,
+                } => {
+                    if gen == self.convert_gen {
+                        self.progress = Some((stage, done, total));
+                    }
+                }
+                Event::Done { gen, result } => match result {
+                    Ok(Output::Converted(c)) => {
+                        self.busy = false;
+                        match self.project.apply(gen, *c) {
+                            Applied::Fresh => {
+                                let size = self.project.edited.as_ref().map(|g| g.size());
+                                self.camera = OrbitCamera::framing(size.unwrap_or(UVec3::ONE));
+                                self.rebuild_atlas(ctx);
+                                self.remesh_all(ctx);
+                            }
+                            Applied::Rebased => {
+                                self.rebuild_atlas(ctx);
+                                self.remesh_all(ctx);
+                            }
+                            Applied::Ignored => {}
+                        }
+                    }
+                    Ok(Output::Textures(faces)) => {
+                        self.faces = faces.into_iter().collect();
+                        self.rebuild_atlas(ctx);
+                        self.upload_all();
+                    }
+                    Ok(Output::ColorsBuilt(path)) => self.colors_built(path),
+                    Err(e) => {
+                        if gen == self.convert_gen {
+                            self.busy = false;
+                            self.project.fail(&e);
+                        } else if gen == self.assets_gen {
+                            self.assets_failed(&e);
+                        }
+                    }
+                },
+            }
+        }
+        while let Ok(m) = self.mesh_rx.try_recv() {
+            if m.gen == self.mesh_gen {
+                self.chunks = m.chunks;
+                self.upload_all();
+            }
+        }
+        if self.debounce.poll(Instant::now()).is_some() {
+            self.request_convert(false);
+        }
+        if self.debounce.is_pending() {
+            ctx.request_repaint_after(DEBOUNCE);
+        }
+    }
+
+    fn colors_built(&mut self, path: PathBuf) {
+        self.project.grid.colors = Some(path);
+        self.request_convert(false);
+    }
+
+    fn assets_failed(&mut self, e: &cantera_core::CanteraError) {
+        self.faces.clear();
+        if let Some(msg) = error_message(e) {
+            self.project.notices.push(format!("textures: {msg}"));
+        }
+    }
+
+    // ---- preview --------------------------------------------------------
+
+    fn rebuild_atlas(&mut self, ctx: &egui::Context) {
+        let Some(table) = self.project.table.clone() else {
+            return;
+        };
+        let mut tiles = vec![flat_tile(GRAY)];
+        for block in &table.blocks {
+            match self.faces.get(&block.id) {
+                Some(Some(f)) => {
+                    for face in &f.faces {
+                        tiles.push((face.key.clone(), face.image.clone()));
+                    }
+                }
+                _ => tiles.push(flat_tile(block.rgb)),
+            }
+        }
+        let atlas = Atlas::build(tiles);
+        if let Some(rs) = &self.render {
+            let mut renderer = rs.renderer.write();
+            if let Some(scene) = renderer.callback_resources.get_mut::<SceneResources>() {
+                scene.set_atlas(&rs.device, &rs.queue, &atlas);
+            }
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [atlas.side as usize, atlas.side as usize],
+            &atlas.rgba,
+        );
+        self.atlas_texture = Some(ctx.load_texture("atlas", image, egui::TextureOptions::NEAREST));
+        self.atlas = Some(atlas);
+        self.refresh_uvs();
+    }
+
+    fn refresh_uvs(&mut self) {
+        let (Some(atlas), Some(table), Some(grid)) =
+            (&self.atlas, &self.project.table, &self.project.edited)
+        else {
+            return;
+        };
+        let gray = atlas.uv(&flat_tile(GRAY).0).unwrap_or([0.0; 4]);
+        self.uvs = grid
+            .names()
+            .iter()
+            .map(|name| {
+                let faces = self.faces.get(name).and_then(Option::as_ref);
+                block_keys(name, faces, table).map(|k| atlas.uv(&k).unwrap_or(gray))
+            })
+            .collect();
+    }
+
+    fn remesh_all(&mut self, ctx: &egui::Context) {
+        let Some(grid) = self.project.edited.clone() else {
+            return;
+        };
+        self.mesh_gen += 1;
+        let gen = self.mesh_gen;
+        let tx = self.mesh_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let chunks = mesh_all(&grid);
+            let _ = tx.send(Meshed { gen, chunks });
+            ctx.request_repaint();
+        });
+    }
+
+    fn uv_of(&self, q: &Quad) -> [f32; 4] {
+        self.uvs
+            .get(q.block as usize)
+            .map_or([0.0; 4], |f| f[q.face as usize])
+    }
+
+    fn upload_all(&mut self) {
+        let names = self.project.edited.as_ref().map_or(0, |g| g.names().len());
+        if self.uvs.len() < names {
+            self.refresh_uvs();
+        }
+        let Some(rs) = &self.render else {
+            return;
+        };
+        let mut renderer = rs.renderer.write();
+        let Some(scene) = renderer.callback_resources.get_mut::<SceneResources>() else {
+            return;
+        };
+        scene.clear_chunks();
+        let mut limited = false;
+        for (chunk, quads) in &self.chunks {
+            limited |= !scene.set_chunk(&rs.device, *chunk, quads, |q| self.uv_of(q));
+        }
+        self.preview_limited = limited;
+    }
+
+    // ---- panels ---------------------------------------------------------
+
+    fn sync_size_widgets(&mut self) {
+        match self.project.model.size {
+            SizeSpec::Size(n) => (self.size_mode, self.size_value) = (SizeMode::Size, n),
+            SizeSpec::Height(n) => (self.size_mode, self.size_value) = (SizeMode::Height, n),
+            SizeSpec::Scale(s) => (self.size_mode, self.scale_value) = (SizeMode::Scale, s),
+        }
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("Open…").clicked() {
+                    self.pick_model();
+                }
+                let can_export = self.project.edited.is_some();
+                if ui
+                    .add_enabled(can_export, egui::Button::new("Export…"))
+                    .clicked()
+                {
+                    self.export_dialog();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                if ui.button("Frame model (F)").clicked() {
+                    self.frame();
+                }
+            });
+        });
+    }
+
+    fn pick_model(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("3D model", &MODEL_EXTENSIONS);
+        if let Some(dir) = self.project.path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open(path);
+        }
+    }
+
+    fn export_dialog(&mut self) {
+        let stem = self
+            .project
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "cantera".into());
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Sponge schematic (WorldEdit)", &["schem"])
+            .add_filter("Litematica", &["litematic"])
+            .set_file_name(format!("{stem}.schem"));
+        if let Some(dir) = self.project.path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.save_file() {
+            if let Err(e) = self.project.export(&path) {
+                self.project.error = error_message(&e);
+            }
+        }
+    }
+
+    fn frame(&mut self) {
+        if let Some(g) = &self.project.edited {
+            self.camera = OrbitCamera::framing(g.size());
+        }
+    }
+
+    fn conversion_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Conversion");
+        match &self.project.path {
+            Some(p) => ui.label(format!("Model: {}", file_name(p))),
+            None => ui.weak("No model yet: File → Open… or drop a file here"),
+        };
+        ui.separator();
+
+        let mut model_changed = false;
+        let mut grid_changed = false;
+        let mut debounced = false;
+
+        ui.label("Size");
+        ui.horizontal(|ui| {
+            for (mode, label) in [
+                (SizeMode::Size, "Longest side"),
+                (SizeMode::Height, "Height"),
+                (SizeMode::Scale, "Scale"),
+            ] {
+                model_changed |= ui.radio_value(&mut self.size_mode, mode, label).changed();
+            }
+        });
+        let value = match self.size_mode {
+            SizeMode::Scale => ui.add(
+                egui::DragValue::new(&mut self.scale_value)
+                    .range(0.001..=1000.0)
+                    .speed(0.01)
+                    .suffix(" blocks per unit"),
+            ),
+            _ => ui.add(
+                egui::DragValue::new(&mut self.size_value)
+                    .range(1..=4096)
+                    .suffix(" blocks"),
+            ),
+        };
+        debounced |= value.changed();
+        self.project.model.size = match self.size_mode {
+            SizeMode::Size => SizeSpec::Size(self.size_value),
+            SizeMode::Height => SizeSpec::Height(self.size_value),
+            SizeMode::Scale => SizeSpec::Scale(self.scale_value),
+        };
+
+        let up_text = |u: Option<Up>| match u {
+            None => "Auto",
+            Some(Up::Y) => "Y",
+            Some(Up::Z) => "Z",
+        };
+        egui::ComboBox::from_label("Up axis")
+            .selected_text(up_text(self.project.model.up))
+            .show_ui(ui, |ui| {
+                for u in [None, Some(Up::Y), Some(Up::Z)] {
+                    model_changed |= ui
+                        .selectable_value(&mut self.project.model.up, u, up_text(u))
+                        .changed();
+                }
+            });
+
+        ui.separator();
+        let grid = &mut self.project.grid;
+        egui::ComboBox::from_label("Fill")
+            .selected_text(match grid.fill {
+                FillMode::Hollow => "Hollow",
+                FillMode::Solid => "Solid",
+            })
+            .show_ui(ui, |ui| {
+                grid_changed |= ui
+                    .selectable_value(&mut grid.fill, FillMode::Hollow, "Hollow")
+                    .changed();
+                grid_changed |= ui
+                    .selectable_value(&mut grid.fill, FillMode::Solid, "Solid")
+                    .changed();
+            });
+        ui.add_enabled_ui(grid.fill == FillMode::Solid, |ui| {
+            ui.label("Interior block (empty = most used)");
+            let r = ui.text_edit_singleline(&mut self.interior_text);
+            if r.lost_focus() {
+                let value = Some(self.interior_text.trim().to_string()).filter(|s| !s.is_empty());
+                if value != grid.interior {
+                    grid.interior = value;
+                    grid_changed = true;
+                }
+            }
+        });
+
+        let palette_text = match &grid.palette {
+            PaletteSource::Preset(name) => name.clone(),
+            PaletteSource::File(p) => file_name(p),
+        };
+        let mut pick_palette = false;
+        egui::ComboBox::from_label("Palette")
+            .selected_text(palette_text)
+            .show_ui(ui, |ui| {
+                for preset in PRESETS {
+                    let selected = matches!(&grid.palette, PaletteSource::Preset(p) if p == preset);
+                    if ui.selectable_label(selected, *preset).clicked() && !selected {
+                        grid.palette = PaletteSource::Preset(preset.to_string());
+                        grid_changed = true;
+                    }
+                }
+                pick_palette = ui.selectable_label(false, "File…").clicked();
+            });
+        if pick_palette {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Palette", &["txt"])
+                .pick_file()
+            {
+                grid.palette = PaletteSource::File(path);
+                grid_changed = true;
+            }
+        }
+
+        ui.label("Force one block (empty = match colors)");
+        let r = ui.text_edit_singleline(&mut self.block_text);
+        if r.lost_focus() {
+            let value = Some(self.block_text.trim().to_string()).filter(|s| !s.is_empty());
+            if value != grid.block {
+                grid.block = value;
+                grid_changed = true;
+            }
+        }
+
+        let latest = version::latest().name;
+        egui::ComboBox::from_label("Minecraft version")
+            .selected_text(grid.mc_version.as_deref().unwrap_or(latest))
+            .show_ui(ui, |ui| {
+                for v in version::VERSIONS.iter().rev() {
+                    let value = (v.name != latest).then(|| v.name.to_string());
+                    grid_changed |= ui
+                        .selectable_value(&mut grid.mc_version, value, v.name)
+                        .changed();
+                }
+            });
+
+        let colors_text = grid
+            .colors
+            .as_deref()
+            .map_or("Bundled".to_string(), file_name);
+        let mut pick_colors = false;
+        egui::ComboBox::from_label("Color table")
+            .selected_text(colors_text)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(grid.colors.is_none(), "Bundled")
+                    .clicked()
+                    && grid.colors.is_some()
+                {
+                    grid.colors = None;
+                    grid_changed = true;
+                }
+                pick_colors = ui.selectable_label(false, "File…").clicked();
+            });
+        if pick_colors {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Color table", &["json"])
+                .pick_file()
+            {
+                grid.colors = Some(path);
+                grid_changed = true;
+            }
+        }
+
+        if debounced {
+            self.debounce.push(Instant::now(), ());
+        }
+        if model_changed || grid_changed {
+            self.request_convert(false);
+        }
+    }
+
+    fn materials_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Materials");
+        let Some(grid) = &self.project.edited else {
+            ui.weak("Nothing converted yet");
+            return;
+        };
+        let counts = grid.counts();
+        if ui.button("Copy list").clicked() {
+            ui.ctx().copy_text(materials_text(&counts));
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("materials")
+                .num_columns(3)
+                .striped(true)
+                .show(ui, |ui| {
+                    for (id, n) in &counts {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
+                        self.paint_swatch(ui, rect, id);
+                        ui.label(short_id(id));
+                        ui.weak(format_count(*n));
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    /// Top face of a block, from the atlas.
+    fn paint_swatch(&self, ui: &egui::Ui, rect: Rect, id: &str) {
+        let (Some(tex), Some(grid)) = (&self.atlas_texture, &self.project.edited) else {
+            return;
+        };
+        let Some(r) = grid.names().iter().position(|n| n == id) else {
+            return;
+        };
+        let Some(uv) = self.uvs.get(r).map(|f| f[2]) else {
+            return;
+        };
+        let uv = Rect::from_min_max(egui::pos2(uv[0], uv[1]), egui::pos2(uv[2], uv[3]));
+        ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(g) = &self.project.edited {
+                let s = g.size();
+                let total: u64 = g.counts().iter().map(|c| c.1).sum();
+                ui.label(format!("{}×{}×{} · {} blocks", s.x, s.y, s.z, total));
+            }
+            if self.busy {
+                let (text, fraction) = match self.progress {
+                    Some((stage, done, total)) if total > 0 => {
+                        (stage_label(stage), done as f32 / total as f32)
+                    }
+                    Some((stage, _, _)) => (stage_label(stage), 0.0),
+                    None => ("Starting", 0.0),
+                };
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_width(220.0)
+                        .text(text),
+                );
+            }
+            let n = self.project.warnings.len() + self.project.notices.len();
+            if n > 0 && ui.button(format!("{n} warnings")).clicked() {
+                self.show_warnings = !self.show_warnings;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(self.project.edited.is_some(), egui::Button::new("Export…"))
+                    .clicked()
+                {
+                    self.export_dialog();
+                }
+            });
+        });
+    }
+
+    fn banners(&mut self, ui: &mut egui::Ui) {
+        if let Some(msg) = self.project.error.clone() {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(120, 30, 30))
+                .inner_margin(6.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(Color32::WHITE, msg);
+                        if ui.small_button("Dismiss").clicked() {
+                            self.project.error = None;
+                        }
+                    });
+                });
+        }
+        if self.preview_limited {
+            ui.colored_label(
+                Color32::from_rgb(200, 150, 0),
+                "Preview limited to 12 million faces; lower the size to see everything. Export is unaffected.",
+            );
+        }
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if self.project.edited.is_none() {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Open a .glb, .gltf, .obj or .stl model to preview it",
+                egui::FontId::proportional(18.0),
+                ui.visuals().weak_text_color(),
+            );
+            return;
+        }
+        if response.dragged_by(egui::PointerButton::Primary) {
+            let d = response.drag_delta();
+            self.camera.orbit(Vec2::new(d.x, d.y));
+        }
+        if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle)
+        {
+            let d = response.drag_delta();
+            self.camera.pan(Vec2::new(d.x, d.y));
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.camera.zoom(scroll / 50.0);
+            }
+        }
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            SceneCallback {
+                view_proj: self.camera.view_proj(aspect),
+                highlight: self.highlight,
+            },
+        ));
+    }
+
+    fn warnings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_warnings;
+        egui::Window::new("Warnings")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for w in &self.project.warnings {
+                        ui.label(w.to_string());
+                    }
+                    for n in &self.project.notices {
+                        ui.label(n);
+                    }
+                });
+            });
+        self.show_warnings = open;
+    }
+
+    fn confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(confirm) = &self.confirm else {
+            return;
+        };
+        let edits = confirm.edits;
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("confirm-discard")).show(ctx, |ui| {
+            ui.heading("Discard edits?");
+            let noun = if edits == 1 { "edit" } else { "edits" };
+            ui.label(format!("Changing the size discards {edits} {noun}."));
+            ui.horizontal(|ui| {
+                if ui.button("Discard").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        match choice {
+            Some(true) => {
+                self.confirm = None;
+                self.request_convert(true);
+            }
+            Some(false) => {
+                self.confirm = None;
+                (self.project.path, self.project.model) = self.committed.clone();
+                self.sync_size_widgets();
+            }
+            None => {}
+        }
+    }
+
+    fn dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if let Some(path) = dropped.into_iter().next().map(|f| f.path().to_path_buf()) {
+            self.open(path);
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F)) {
+            self.frame();
+        }
+    }
+}
+
+impl eframe::App for CanteraApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_events(&ctx);
+        self.dropped_files(&ctx);
+        self.shortcuts(&ctx);
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("conversion")
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.conversion_panel(ui))
+            });
+        egui::Panel::right("materials")
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| self.materials_panel(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.banners(ui);
+            self.viewport(ui);
+        });
+
+        self.warnings_window(&ctx);
+        self.confirm_modal(&ctx);
+    }
+}
