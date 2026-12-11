@@ -9,7 +9,12 @@ license.workspace = true
 name = "cantera-gui"
 path = "src/main.rs"
 
+[lib]
+name = "cantera_gui"
+path = "src/lib.rs"
+
 [dependencies]
+cantera-core = { path = "../cantera-core" }
 eframe = { version = "0.38", default-features = false, features = [
     "accesskit",
     "clipboard",
@@ -20,3 +25,5 @@ eframe = { version = "0.38", default-features = false, features = [
     "wgpu",
     "x11",
 ] }
+glam = "0.29"
+rayon = "1"
