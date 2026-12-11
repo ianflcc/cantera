@@ -3,12 +3,11 @@
 //! without ever building the dense block array.
 
 mod block;
+mod export;
 mod geom;
 mod grid;
-#[allow(dead_code)] // used by the exporters (next task)
 mod nbt;
 mod ops;
-#[allow(dead_code)] // used by the exporters (next task)
 mod pargz;
 mod pattern;
 mod section;
@@ -17,6 +16,7 @@ mod world;
 
 pub use block::BlockId;
 pub use cantera_core::{CanteraError, Result};
+pub use export::{write_litematic, write_schem, SaveSummary};
 pub use geom::IBox;
 pub use glam::{DVec3, IVec2, IVec3, UVec3};
 pub use pattern::{mix, Pattern};

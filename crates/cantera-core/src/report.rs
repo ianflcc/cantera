@@ -21,6 +21,7 @@ pub enum Warning {
     BlockFilteredByVersion { id: String },
     InteriorIgnored,
     BlockEntitiesDropped { count: usize },
+    BlockNewerThanVersion { id: String, added: String },
 }
 
 impl fmt::Display for Warning {
@@ -56,6 +57,10 @@ impl fmt::Display for Warning {
             Warning::BlockEntitiesDropped { count } => write!(
                 f,
                 "{count} blocks with extra data (chests, signs...) are not kept"
+            ),
+            Warning::BlockNewerThanVersion { id, added } => write!(
+                f,
+                "{id} was added in {added}; it may not exist in the target version"
             ),
         }
     }

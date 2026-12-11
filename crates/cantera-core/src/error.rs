@@ -12,6 +12,8 @@ pub enum CanteraError {
     TooLarge { cells: u64, limit: u64 },
     #[error("unknown Minecraft version {given:?}; known versions: {}", known.join(", "))]
     UnknownVersion { given: String, known: Vec<String> },
+    #[error("there are no blocks to save")]
+    EmptyWorld,
     #[error("the palette has no usable blocks")]
     EmptyPalette,
     #[error("unknown block: {0}")]
