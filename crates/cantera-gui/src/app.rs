@@ -14,6 +14,7 @@ use crate::view::camera::OrbitCamera;
 use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, remesh_is_big, Quad};
 use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
+use cantera_core::blockstate::base_id;
 use cantera_core::{
     format_count, version, BlockFaces, FillMode, ModelParams, PaletteSource, SizeSpec, Stage, Up,
     PRESETS,
@@ -29,7 +30,24 @@ use std::time::{Duration, Instant};
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const GRAY: [u8; 3] = [128, 128, 128];
 const MODEL_EXTENSIONS: [&str; 4] = ["glb", "gltf", "obj", "stl"];
-const OPEN_EXTENSIONS: [&str; 5] = ["glb", "gltf", "obj", "stl", project_file::EXTENSION];
+const SCHEMATIC_EXTENSIONS: [&str; 2] = ["schem", "litematic"];
+const OPEN_EXTENSIONS: [&str; 7] = [
+    "glb",
+    "gltf",
+    "obj",
+    "stl",
+    "schem",
+    "litematic",
+    project_file::EXTENSION,
+];
+
+fn is_schematic(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        SCHEMATIC_EXTENSIONS
+            .iter()
+            .any(|s| e.eq_ignore_ascii_case(s))
+    })
+}
 
 fn is_project(path: &Path) -> bool {
     path.extension()
@@ -259,7 +277,7 @@ impl CanteraApp {
             .blocks
             .iter()
             .map(|b| b.id.as_str())
-            .chain(names.iter().map(String::as_str));
+            .chain(names.iter().map(|n| base_id(n)));
         if let Some(ids) = self.texture_requests.wanted(ids) {
             self.assets_gen = self.worker.submit(Job::Textures {
                 jars: self.jars.clone(),
@@ -287,10 +305,19 @@ impl CanteraApp {
         if grid.mc_version.is_none() {
             grid.mc_version = self.game.map(|v| v.name.to_string());
         }
-        self.convert_gen = self.worker.submit(Job::Convert {
-            path,
-            model: self.project.model.clone(),
-            grid,
+        self.convert_gen = self.worker.submit(if is_schematic(&path) {
+            Job::OpenSchematic {
+                path,
+                model: self.project.model.clone(),
+                chosen: self.project.grid.mc_version.clone(),
+                game: self.game.map(|v| v.name.to_string()),
+            }
+        } else {
+            Job::Convert {
+                path,
+                model: self.project.model.clone(),
+                grid,
+            }
         });
         self.busy = true;
         self.progress = None;
@@ -708,6 +735,7 @@ impl CanteraApp {
             .map(|b| b.id.as_str())
             .chain(names.iter().map(String::as_str));
         for id in ids {
+            let id = base_id(id);
             match self.faces.get(id) {
                 Some(Some(f)) => {
                     for face in &f.faces {
@@ -744,6 +772,7 @@ impl CanteraApp {
             .names()
             .iter()
             .map(|name| {
+                let name = base_id(name);
                 let faces = self.faces.get(name).and_then(Option::as_ref);
                 block_keys(name, faces, table).map(|k| atlas.uv(&k).unwrap_or(gray))
             })
@@ -858,8 +887,9 @@ impl CanteraApp {
 
     fn pick_model(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .add_filter("3D model or cantera project", &OPEN_EXTENSIONS)
+            .add_filter("Model, schematic or project", &OPEN_EXTENSIONS)
             .add_filter("3D model", &MODEL_EXTENSIONS)
+            .add_filter("Schematic", &SCHEMATIC_EXTENSIONS)
             .add_filter("cantera project", &[project_file::EXTENSION]);
         if let Some(dir) = &self.last_dir {
             dialog = dialog.set_directory(dir);
@@ -921,6 +951,14 @@ impl CanteraApp {
             None => ui.weak("No model yet: File → Open… or drop a file here"),
         };
         ui.separator();
+        if self.project.path.as_deref().is_some_and(is_schematic) {
+            ui.label("A schematic: its size and blocks are fixed; edit them in the view.");
+            ui.separator();
+            if self.version_combo(ui) {
+                self.request_convert(false);
+            }
+            return;
+        }
 
         let mut model_changed = false;
         let mut grid_changed = false;
@@ -1035,23 +1073,8 @@ impl CanteraApp {
             }
         }
 
-        let auto = match self.game {
-            Some(v) => format!("Auto: {} (your game)", v.name),
-            None => format!("Auto: {} (newest)", version::latest().name),
-        };
-        egui::ComboBox::from_label("Minecraft version")
-            .selected_text(grid.mc_version.clone().unwrap_or_else(|| auto.clone()))
-            .show_ui(ui, |ui| {
-                grid_changed |= ui
-                    .selectable_value(&mut grid.mc_version, None, auto)
-                    .on_hover_text("The version of your first client jar, else the newest")
-                    .changed();
-                for v in version::VERSIONS.iter().rev() {
-                    grid_changed |= ui
-                        .selectable_value(&mut grid.mc_version, Some(v.name.to_string()), v.name)
-                        .changed();
-                }
-            });
+        grid_changed |= self.version_combo(ui);
+        let grid = &mut self.project.grid;
 
         let colors_text = grid
             .colors
@@ -1089,6 +1112,30 @@ impl CanteraApp {
         }
     }
 
+    /// The version to export for; `true` when it changed.
+    fn version_combo(&mut self, ui: &mut egui::Ui) -> bool {
+        let grid = &mut self.project.grid;
+        let auto = match self.game {
+            Some(v) => format!("Auto: {} (your game)", v.name),
+            None => format!("Auto: {} (newest)", version::latest().name),
+        };
+        let mut changed = false;
+        egui::ComboBox::from_label("Minecraft version")
+            .selected_text(grid.mc_version.clone().unwrap_or_else(|| auto.clone()))
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(&mut grid.mc_version, None, auto)
+                    .on_hover_text("The version of your first client jar, else the newest")
+                    .changed();
+                for v in version::VERSIONS.iter().rev() {
+                    changed |= ui
+                        .selectable_value(&mut grid.mc_version, Some(v.name.to_string()), v.name)
+                        .changed();
+                }
+            });
+        changed
+    }
+
     fn materials_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Materials");
         if self.project.edited.is_none() {
@@ -1116,8 +1163,9 @@ impl CanteraApp {
                     self.replace_from = Some(id.clone());
                     self.replace_query.clear();
                 }
+                let converted = !self.project.path.as_deref().is_some_and(is_schematic);
                 if ui
-                    .button("Exclude")
+                    .add_enabled(converted, egui::Button::new("Exclude"))
                     .on_hover_text("Remove from the palette and match again")
                     .clicked()
                     && self.project.exclude(&id)
@@ -1361,7 +1409,7 @@ impl CanteraApp {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Open a .glb, .gltf, .obj or .stl model to preview it",
+                "Open a .glb, .gltf, .obj or .stl model, or a .schem or .litematic, to preview it",
                 egui::FontId::proportional(18.0),
                 ui.visuals().weak_text_color(),
             );

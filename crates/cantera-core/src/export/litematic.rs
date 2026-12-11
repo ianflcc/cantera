@@ -1,4 +1,5 @@
 use super::write_nbt_gz;
+use crate::blockstate::{base_id, properties};
 use crate::error::Result;
 use crate::grid::BlockGrid;
 use crate::version::{litematic_version, McVersion};
@@ -56,6 +57,8 @@ struct Xyz {
 #[serde(rename_all = "PascalCase")]
 struct State {
     name: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    properties: BTreeMap<String, String>,
 }
 
 /// Bits per palette entry: `max(2, ceil(log2(len)))`.
@@ -100,7 +103,10 @@ pub fn write_litematic(grid: &BlockGrid, mc: &McVersion, name: &str, w: impl Wri
         block_state_palette: grid
             .palette
             .iter()
-            .map(|id| State { name: id.clone() })
+            .map(|id| State {
+                name: base_id(id).to_string(),
+                properties: properties(id),
+            })
             .collect(),
         block_states: LongArray::new(pack_bits(&grid.cells, bits_for(grid.palette.len()))),
         entities: Vec::new(),

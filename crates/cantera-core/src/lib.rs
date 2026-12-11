@@ -4,6 +4,7 @@
 
 mod assets;
 pub mod blocks;
+pub mod blockstate;
 pub mod color;
 pub mod colorgen;
 pub mod edit;
@@ -11,6 +12,7 @@ pub mod error;
 pub mod export;
 pub mod fill;
 pub mod grid;
+pub mod import;
 pub mod load;
 pub mod matching;
 pub mod mesh;

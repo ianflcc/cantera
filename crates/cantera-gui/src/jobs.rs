@@ -7,7 +7,8 @@
 use crate::project_file::{self, ProjectFile};
 use cantera_core::colorgen::build_table;
 use cantera_core::export::write_file;
-use cantera_core::version::McVersion;
+use cantera_core::import;
+use cantera_core::version::{self, McVersion};
 use cantera_core::{
     match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, EditedGrid, GridParams,
     ModelParams, Pipeline, Report, Stage, TextureLibrary, Warning,
@@ -24,6 +25,16 @@ pub enum Job {
         path: PathBuf,
         model: ModelParams,
         grid: GridParams,
+    },
+    /// Opens a `.schem` or `.litematic` as the grid to edit.
+    OpenSchematic {
+        path: PathBuf,
+        /// Carried along so the shown grid keeps the same geometry key.
+        model: ModelParams,
+        /// The version the user picked, if any.
+        chosen: Option<String>,
+        /// The version of the game, used when the file does not say.
+        game: Option<String>,
     },
     Textures {
         jars: Vec<PathBuf>,
@@ -53,7 +64,7 @@ pub enum Job {
 impl Job {
     fn lane(&self) -> usize {
         match self {
-            Job::Convert { .. } => 0,
+            Job::Convert { .. } | Job::OpenSchematic { .. } => 0,
             Job::Textures { .. } => 1,
             Job::BuildColors { .. } => 2,
             Job::Export { .. } => 3,
@@ -192,6 +203,38 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 base: Arc::new(base),
                 mc: resolved.mc,
                 table: Arc::new(resolved.table),
+                warnings,
+            })))
+        }
+        Job::OpenSchematic {
+            path,
+            model,
+            chosen,
+            game,
+        } => {
+            let imported = import::read_file(&path)?;
+            let mc = match (chosen, imported.data_version, game) {
+                (Some(name), _, _) => version::find(&name)?,
+                (None, Some(dv), _) => {
+                    version::for_data_version(i64::from(dv)).unwrap_or_else(version::latest)
+                }
+                (None, None, Some(name)) => version::find(&name)?,
+                (None, None, None) => version::latest(),
+            };
+            let table = BlockTable::bundled()?;
+            let palette_ids = imported.grid.palette.clone();
+            let warnings = match imported.block_entities {
+                0 => Vec::new(),
+                count => vec![Warning::BlockEntitiesDropped { count }],
+            };
+            Ok(Output::Converted(Box::new(Converted {
+                path,
+                model,
+                grid: GridParams::default(),
+                base: Arc::new(imported.grid),
+                mc,
+                table: Arc::new(table),
+                palette_ids,
                 warnings,
             })))
         }
@@ -612,6 +655,44 @@ mod tests {
             _ => panic!("expected a save"),
         }
         assert_eq!(project_file::read(&path).unwrap(), file);
+    }
+
+    #[test]
+    fn open_schematic_job_returns_the_grid_with_the_file_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let grid = BlockGrid {
+            size: glam::UVec3::new(2, 1, 1),
+            palette: vec![
+                "minecraft:air".into(),
+                "minecraft:oak_stairs[facing=east,half=bottom]".into(),
+            ],
+            cells: vec![1, 0],
+        };
+        let path = dir.path().join("s.litematic");
+        cantera_core::export::write_file(&grid, version::find("1.21.11").unwrap(), &path).unwrap();
+        let mut w = Worker::spawn(Box::new(|| {}));
+        let open = |chosen: Option<&str>, game: Option<&str>| Job::OpenSchematic {
+            path: path.clone(),
+            model: ModelParams::default(),
+            chosen: chosen.map(String::from),
+            game: game.map(String::from),
+        };
+        w.submit(open(None, Some("1.20")));
+        let Output::Converted(c) = done(&mut w).1.unwrap() else {
+            panic!("expected a grid");
+        };
+        assert_eq!(*c.base, grid);
+        assert_eq!(
+            c.mc.name, "1.21.11",
+            "the file's own version beats the game's"
+        );
+        assert!(c.warnings.is_empty());
+
+        w.submit(open(Some("1.20.4"), None));
+        let Output::Converted(c) = done(&mut w).1.unwrap() else {
+            panic!("expected a grid");
+        };
+        assert_eq!(c.mc.name, "1.20.4", "an explicit choice wins");
     }
 
     #[test]

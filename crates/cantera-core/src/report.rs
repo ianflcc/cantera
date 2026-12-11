@@ -20,6 +20,7 @@ pub enum Warning {
     ExceedsWorldHeight { height: u32 },
     BlockFilteredByVersion { id: String },
     InteriorIgnored,
+    BlockEntitiesDropped { count: usize },
 }
 
 impl fmt::Display for Warning {
@@ -52,6 +53,10 @@ impl fmt::Display for Warning {
             Warning::InteriorIgnored => {
                 f.write_str("--interior has no effect without --fill solid")
             }
+            Warning::BlockEntitiesDropped { count } => write!(
+                f,
+                "{count} blocks with extra data (chests, signs...) are not kept"
+            ),
         }
     }
 }

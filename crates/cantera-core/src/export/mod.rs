@@ -8,6 +8,8 @@ use flate2::{write::GzEncoder, Compression};
 use std::io::Write;
 use std::path::Path;
 
+#[cfg(test)]
+pub(crate) use litematic::pack_bits;
 pub use litematic::write_litematic;
 pub use schem::write_schem;
 
