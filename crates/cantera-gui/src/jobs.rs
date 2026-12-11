@@ -55,7 +55,7 @@ pub struct Converted {
 }
 
 pub enum Output {
-    Converted(Converted),
+    Converted(Box<Converted>),
     Textures(Vec<(String, Option<BlockFaces>)>),
     ColorsBuilt(PathBuf),
 }
@@ -146,7 +146,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                     .cloned()
                     .chain(collected),
             );
-            Ok(Output::Converted(Converted {
+            Ok(Output::Converted(Box::new(Converted {
                 path,
                 model,
                 grid,
@@ -154,7 +154,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 mc: resolved.mc,
                 table: Arc::new(resolved.table),
                 warnings,
-            }))
+            })))
         }
         Job::Textures { jars, packs, ids } => {
             let same = matches!(&state.library, Some((j, p, _)) if *j == jars && *p == packs);
