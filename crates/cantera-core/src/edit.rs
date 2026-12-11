@@ -26,7 +26,12 @@ pub enum EditKind {
     Place,
     Remove,
     Paint,
-    Replace { from: String, to: String },
+    /// A region operation: fill, clear or replace inside a selection.
+    Region,
+    Replace {
+        from: String,
+        to: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +140,33 @@ impl EditedGrid {
             pending.insert(pos, after);
             changes.push(CellChange { pos, before, after });
         }
+        Edit { kind, changes }
+    }
+
+    /// Changes that set the cells of `cells` to `after` where `only_if`
+    /// accepts the block now there. The cells must be distinct (a region
+    /// is); out-of-bounds and no-op cells are left out. Unlike
+    /// [`EditedGrid::plan_set`] it keeps no per-cell bookkeeping, so it
+    /// stays cheap for regions of millions of cells.
+    pub fn plan_fill(
+        &self,
+        kind: EditKind,
+        cells: impl IntoIterator<Item = UVec3>,
+        after: BlockRef,
+        only_if: impl Fn(BlockRef) -> bool,
+    ) -> Edit {
+        let changes = cells
+            .into_iter()
+            .filter(|&pos| self.contains(pos))
+            .filter_map(|pos| {
+                let current = self.cell(pos);
+                (current != after && only_if(current)).then(|| CellChange {
+                    pos,
+                    before: self.overlay.get(&pos).copied(),
+                    after,
+                })
+            })
+            .collect();
         Edit { kind, changes }
     }
 
@@ -737,5 +769,27 @@ mod tests {
         stack.push(&mut g, e);
         assert!(stack.is_empty());
         assert_eq!(all_cells(g.size()).count(), 27);
+    }
+
+    #[test]
+    fn plan_fill_skips_no_ops_and_respects_the_filter() {
+        let mut g = EditedGrid::new(std::sync::Arc::new(sample_grid()));
+        let dirt = g.intern(DIRT);
+        let all: Vec<UVec3> = (0..3)
+            .flat_map(|y| (0..2).map(move |x| UVec3::new(x, y, 0)))
+            .collect();
+        let e = g.plan_fill(EditKind::Region, all.clone(), dirt, |_| true);
+        assert!(e
+            .changes
+            .iter()
+            .all(|c| c.after == dirt && c.before.is_none()));
+        let air_only = g.plan_fill(EditKind::Region, all.clone(), dirt, |r| r == 0);
+        assert!(air_only.changes.iter().all(|c| g.cell(c.pos) == 0));
+        assert!(air_only.changes.len() < e.changes.len());
+        g.apply(&e);
+        let again = g.plan_fill(EditKind::Region, all, dirt, |_| true);
+        assert!(again.changes.is_empty(), "already dirt");
+        let outside = g.plan_fill(EditKind::Region, [UVec3::splat(99)], dirt, |_| true);
+        assert!(outside.changes.is_empty());
     }
 }

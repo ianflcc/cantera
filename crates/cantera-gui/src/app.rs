@@ -8,7 +8,10 @@ use crate::settings::{
     Settings, STORAGE_KEY,
 };
 use crate::state::{error_message, filter_counts, materials_text, search_blocks, Applied, Project};
-use crate::tools::{apply_tool, outline_cell, Tool, ToolAction};
+use crate::tools::{
+    apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection, BrushShape,
+    Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
+};
 use crate::view::atlas::{block_keys, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
 use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, remesh_is_big, Quad};
@@ -112,6 +115,10 @@ pub struct CanteraApp {
     highlight: u32,
     selected: Option<String>,
     tool: Tool,
+    tool_options: ToolOptions,
+    selection: Option<Selection>,
+    /// The first corner is set; the next Select click sets the second.
+    selecting: bool,
     active: Option<String>,
     picking_active: bool,
     active_query: String,
@@ -207,6 +214,9 @@ impl CanteraApp {
             highlight: NO_HIGHLIGHT,
             selected: None,
             tool: Tool::Orbit,
+            tool_options: ToolOptions::default(),
+            selection: None,
+            selecting: false,
             active: None,
             picking_active: false,
             active_query: String::new(),
@@ -1391,13 +1401,133 @@ impl CanteraApp {
             let active = self.active.as_deref().map_or("none", short_id);
             if ui
                 .button(format!("Block: {active}"))
-                .on_hover_text("Block used by Place and Paint")
+                .on_hover_text("Block used by Place, Paint and Fill")
                 .clicked()
             {
                 self.picking_active = true;
                 self.active_query.clear();
             }
         });
+        if self.tool.uses_brush() {
+            self.brush_row(ui);
+        }
+        if self.tool == Tool::Select || self.selection.is_some() {
+            self.selection_row(ui);
+        }
+    }
+
+    fn brush_row(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let opts = &mut self.tool_options;
+            egui::ComboBox::from_label("Brush")
+                .selected_text(brush_label(opts.brush.radius))
+                .show_ui(ui, |ui| {
+                    for r in 0..=MAX_RADIUS {
+                        ui.selectable_value(&mut opts.brush.radius, r, brush_label(r));
+                    }
+                });
+            ui.add_enabled_ui(opts.brush.radius > 0, |ui| {
+                ui.selectable_value(&mut opts.brush.shape, BrushShape::Cube, "Cube");
+                ui.selectable_value(&mut opts.brush.shape, BrushShape::Sphere, "Sphere");
+            });
+            ui.separator();
+            ui.label("Mirror")
+                .on_hover_text("Also edit the mirror image across the middle of the model");
+            ui.checkbox(&mut opts.symmetry.x, "X");
+            ui.checkbox(&mut opts.symmetry.y, "Y");
+            ui.checkbox(&mut opts.symmetry.z, "Z");
+        });
+    }
+
+    fn selection_row(&mut self, ui: &mut egui::Ui) {
+        let Some(size) = self.project.edited.as_ref().map(|g| g.size()) else {
+            return;
+        };
+        let Some(mut sel) = self.selection else {
+            ui.weak(if self.selecting {
+                "Click the opposite corner"
+            } else {
+                "Click a block for the first corner of the region"
+            });
+            return;
+        };
+        let mut edit = None;
+        let mut clear = false;
+        ui.horizontal_wrapped(|ui| {
+            for (label, corner) in [("From", &mut sel.a), ("To", &mut sel.b)] {
+                ui.label(label);
+                for (axis, name) in [(0, "x"), (1, "y"), (2, "z")] {
+                    let mut v = corner[axis];
+                    let limit = size[axis].saturating_sub(1);
+                    if ui
+                        .add(egui::DragValue::new(&mut v).range(0..=limit).prefix(name))
+                        .changed()
+                    {
+                        corner[axis] = v;
+                    }
+                }
+            }
+            ui.weak(format!("{} cells", sel.len()));
+        });
+        ui.horizontal_wrapped(|ui| {
+            let (active, grid) = (self.active.clone(), self.project.edited.as_mut());
+            let Some(grid) = grid else {
+                return;
+            };
+            let block = active.as_deref().map(|id| grid.intern(id));
+            if ui
+                .add_enabled(block.is_some(), egui::Button::new("Fill"))
+                .on_hover_text("Every cell of the region becomes the active block")
+                .clicked()
+            {
+                edit = block.map(|b| fill_selection(sel, b, grid));
+            }
+            if ui
+                .button("Clear")
+                .on_hover_text("Every cell of the region becomes air")
+                .clicked()
+            {
+                edit = Some(fill_selection(sel, 0, grid));
+            }
+            if ui
+                .button("Hollow")
+                .on_hover_text("Clear the inside, keep the outer shell")
+                .clicked()
+            {
+                edit = Some(hollow_selection(sel, grid));
+            }
+            let from = self.selected.as_deref().map(|id| grid.intern(id));
+            if ui
+                .add_enabled(
+                    from.is_some() && block.is_some(),
+                    egui::Button::new("Replace"),
+                )
+                .on_hover_text(
+                    "In the region, the block selected in Materials becomes the active block",
+                )
+                .clicked()
+            {
+                if let (Some(from), Some(to)) = (from, block) {
+                    edit = Some(replace_in_selection(sel, from, to, grid));
+                }
+            }
+            if ui.button("Deselect").clicked() {
+                clear = true;
+            }
+        });
+        self.selection = Some(sel);
+        if clear {
+            self.selection = None;
+            self.selecting = false;
+        }
+        if let Some(e) = edit {
+            self.apply_edit(e);
+        }
+    }
+
+    fn apply_edit(&mut self, e: cantera_core::Edit) {
+        let cells = self.project.edit(e);
+        self.remesh_cells(&cells);
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
@@ -1456,20 +1586,47 @@ impl CanteraApp {
             },
         ));
         let size = self.project.edited.as_ref().map(|g| g.size());
-        if let Some(cell) = hover
-            .zip(size)
-            .and_then(|(hit, size)| outline_cell(self.tool, hit, size))
+        if let Some((hit, size)) = hover.zip(size) {
+            let symmetry = self.tool_options.symmetry;
+            for cell in outline_cells(self.tool, hit, size, symmetry) {
+                paint_box_outline(ui.painter(), rect, view_proj, cell, cell, HOVER_COLOR);
+            }
+        }
+        if let Some(sel) = self
+            .selection
+            .and_then(|s| s.clamped(size.unwrap_or_default()))
         {
-            paint_cell_outline(ui.painter(), rect, view_proj, cell);
+            paint_box_outline(
+                ui.painter(),
+                rect,
+                view_proj,
+                sel.min(),
+                sel.max(),
+                SELECTION_COLOR,
+            );
         }
     }
 
     fn use_tool(&mut self, hit: Hit) {
+        if self.tool == Tool::Select {
+            if self.selecting {
+                if let Some(sel) = self.selection.as_mut() {
+                    sel.b = hit.cell;
+                }
+            } else {
+                self.selection = Some(Selection {
+                    a: hit.cell,
+                    b: hit.cell,
+                });
+            }
+            self.selecting = !self.selecting;
+            return;
+        }
         let Some(grid) = self.project.edited.as_mut() else {
             return;
         };
         let active = self.active.as_deref().map_or(0, |id| grid.intern(id));
-        match apply_tool(self.tool, hit, active, grid) {
+        match apply_tool(self.tool, hit, active, grid, &self.tool_options) {
             ToolAction::Nothing => {}
             ToolAction::Edit(e) => {
                 let cells = self.project.edit(e);
@@ -1643,6 +1800,7 @@ impl CanteraApp {
             (egui::Key::Num2, Tool::Remove),
             (egui::Key::Num3, Tool::Paint),
             (egui::Key::Num4, Tool::Eyedropper),
+            (egui::Key::Num5, Tool::Select),
         ];
         for (key, tool) in keys {
             if ctx.input(|i| i.key_pressed(key)) {
@@ -1711,8 +1869,24 @@ impl eframe::App for CanteraApp {
     }
 }
 
-/// Draws the 12 edges of a cell's cube over the viewport.
-fn paint_cell_outline(painter: &egui::Painter, rect: Rect, view_proj: Mat4, cell: UVec3) {
+const HOVER_COLOR: Color32 = Color32::from_rgb(255, 220, 40);
+const SELECTION_COLOR: Color32 = Color32::from_rgb(70, 170, 255);
+
+fn brush_label(radius: u32) -> String {
+    let n = radius * 2 + 1;
+    format!("{n}×{n}×{n}")
+}
+
+/// Draws the 12 edges of the box of cells from `lo` to `hi` (both
+/// included) over the viewport.
+fn paint_box_outline(
+    painter: &egui::Painter,
+    rect: Rect,
+    view_proj: Mat4,
+    lo: UVec3,
+    hi: UVec3,
+    color: Color32,
+) {
     let to_screen = |p: Vec3| {
         let clip = view_proj * p.extend(1.0);
         (clip.w > 0.0).then(|| {
@@ -1723,10 +1897,11 @@ fn paint_cell_outline(painter: &egui::Painter, rect: Rect, view_proj: Mat4, cell
             )
         })
     };
-    let base = cell.as_vec3();
-    let corner =
-        |i: u32| base + Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32);
-    let stroke = egui::Stroke::new(2.0, Color32::from_rgb(255, 220, 40));
+    let (base, span) = (lo.as_vec3(), (hi - lo + UVec3::ONE).as_vec3());
+    let corner = |i: u32| {
+        base + span * Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32)
+    };
+    let stroke = egui::Stroke::new(2.0, color);
     for a in 0..8u32 {
         for bit in [1u32, 2, 4] {
             let b = a | bit;
