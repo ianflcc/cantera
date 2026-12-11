@@ -250,31 +250,42 @@ impl SceneResources {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("cantera atlas"),
             size,
-            mip_level_count: 1,
+            mip_level_count: atlas.levels(),
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &atlas.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(atlas.side * 4),
-                rows_per_image: Some(atlas.side),
-            },
-            size,
-        );
+        for (level, rgba) in std::iter::once(&atlas.rgba).chain(&atlas.mips).enumerate() {
+            let side = atlas.side >> level;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: Some(side),
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         let view = texture.create_view(&Default::default());
+        // Sharp pixels up close, blended mip levels far away.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cantera atlas"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         self.atlas_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {

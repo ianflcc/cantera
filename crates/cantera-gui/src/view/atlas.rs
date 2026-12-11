@@ -1,6 +1,8 @@
-//! Packs block face textures into one RGBA image for the GPU. Each texture
-//! gets a square slot with a 1 px border that repeats its edge pixels, so
-//! nearest sampling at a slot's edge never picks up the neighbor.
+//! Packs block face textures into one RGBA image for the GPU, with mipmaps
+//! so distant blocks do not shimmer. Each texture sits in the middle of a
+//! cell twice its size; the margin repeats the texture (it tiles), so
+//! filtering at a slot's edge never picks up a neighbor, and halving the
+//! cell for each mip level never mixes two textures.
 
 pub use cantera_core::mesh::Texture;
 use cantera_core::{BlockFaces, BlockTable};
@@ -13,9 +15,36 @@ const FLAT_TILE: u32 = 16;
 
 pub struct Atlas {
     pub side: u32,
+    /// Texture side in pixels (a power of two).
     pub tile: u32,
+    /// Level 0.
     pub rgba: Vec<u8>,
+    /// Levels 1.. (each half the side of the previous), down to 1 px tiles.
+    pub mips: Vec<Vec<u8>>,
     slots: HashMap<String, [f32; 4]>,
+}
+
+/// Halves an RGBA image of side `side` with a 2×2 box filter.
+fn downsample(rgba: &[u8], side: u32) -> Vec<u8> {
+    let half = side / 2;
+    let mut out = vec![0u8; (half * half * 4) as usize];
+    for y in 0..half {
+        for x in 0..half {
+            for c in 0..4 {
+                let at = |dx: u32, dy: u32| {
+                    rgba[(((2 * y + dy) * side + 2 * x + dx) * 4 + c) as usize] as u32
+                };
+                let sum = at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1);
+                out[((y * half + x) * 4 + c) as usize] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Largest power of two not above `n` (at least 1).
+fn pow2_floor(n: u32) -> u32 {
+    1 << (u32::BITS - 1 - n.max(1).leading_zeros())
 }
 
 /// Width shared by most textures; ties go to the smaller one.
@@ -35,8 +64,8 @@ impl Atlas {
     }
 
     /// One slot per distinct key (first texture wins). Every texture is
-    /// scaled (nearest) to the most common width, halved until the atlas
-    /// fits `max_side`.
+    /// scaled (nearest) to the most common width (rounded down to a power of
+    /// two), halved until the atlas fits `max_side`.
     pub fn build_with_max(tiles: Vec<(String, Texture)>, max_side: u32) -> Atlas {
         let mut seen = std::collections::HashSet::new();
         let tiles: Vec<(String, Texture)> = tiles
@@ -45,11 +74,12 @@ impl Atlas {
             .collect();
         let n = tiles.len().max(1) as u32;
         let cols = (n as f64).sqrt().ceil() as u32;
-        let mut tile = most_common_width(&tiles);
-        while cols * (tile + 2) > max_side && tile > 1 {
+        let mut tile = pow2_floor(most_common_width(&tiles));
+        while cols * tile * 2 > max_side && tile > 1 {
             tile /= 2;
         }
-        let cell = tile + 2;
+        let cell = tile * 2;
+        let margin = tile / 2;
         let side = (cols * cell).next_power_of_two();
         let mut rgba = vec![0u8; (side * side * 4) as usize];
         let mut slots = HashMap::new();
@@ -57,9 +87,9 @@ impl Atlas {
             let (ox, oy) = ((i as u32 % cols) * cell, (i as u32 / cols) * cell);
             for y in 0..cell {
                 for x in 0..cell {
-                    // Border pixels clamp to the nearest inner pixel.
-                    let tx = x.saturating_sub(1).min(tile - 1);
-                    let ty = y.saturating_sub(1).min(tile - 1);
+                    // The margin wraps around: textures tile seamlessly.
+                    let tx = (x + tile - margin) % tile;
+                    let ty = (y + tile - margin) % tile;
                     let sx = (tx * tex.width / tile).min(tex.width.saturating_sub(1));
                     let sy = (ty * tex.height / tile).min(tex.height.saturating_sub(1));
                     let mut p = tex
@@ -76,22 +106,38 @@ impl Atlas {
             slots.insert(
                 key,
                 [
-                    (ox + 1) as f32 / s,
-                    (oy + 1) as f32 / s,
-                    (ox + 1 + tile) as f32 / s,
-                    (oy + 1 + tile) as f32 / s,
+                    (ox + margin) as f32 / s,
+                    (oy + margin) as f32 / s,
+                    (ox + margin + tile) as f32 / s,
+                    (oy + margin + tile) as f32 / s,
                 ],
             );
+        }
+        // Down to 1 px textures in 2 px cells: a 2×2 box never spans cells.
+        let mut mips: Vec<Vec<u8>> = Vec::new();
+        let mut level_tile = tile;
+        let mut level_side = side;
+        while level_tile > 1 {
+            let next = downsample(mips.last().unwrap_or(&rgba), level_side);
+            level_side /= 2;
+            level_tile /= 2;
+            mips.push(next);
         }
         Atlas {
             side,
             tile,
             rgba,
+            mips,
             slots,
         }
     }
 
-    /// `u0, v0, u1, v1` of a key's slot (inside the border).
+    /// Number of mip levels, level 0 included.
+    pub fn levels(&self) -> u32 {
+        self.mips.len() as u32 + 1
+    }
+
+    /// `u0, v0, u1, v1` of a key's slot (inside the margin).
     pub fn uv(&self, key: &str) -> Option<[f32; 4]> {
         self.slots.get(key).copied()
     }
@@ -150,11 +196,11 @@ mod tests {
         a.rgba[i..i + 4].try_into().unwrap()
     }
 
-    /// Top-left pixel of a key's slot, including the 1 px border.
+    /// First pixel of a key's texture (inside the margin).
     fn slot_origin(a: &Atlas, key: &str) -> (u32, u32) {
         let uv = a.uv(key).unwrap();
-        let x = (uv[0] * a.side as f32).round() as u32 - 1;
-        let y = (uv[1] * a.side as f32).round() as u32 - 1;
+        let x = (uv[0] * a.side as f32).round() as u32;
+        let y = (uv[1] * a.side as f32).round() as u32;
         (x, y)
     }
 
@@ -171,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn border_repeats_edge_pixels() {
+    fn margin_wraps_the_texture() {
         let (pa, pb, pc, pd) = (
             [10, 0, 0, 255],
             [20, 0, 0, 255],
@@ -186,12 +232,55 @@ mod tests {
         let a = Atlas::build(vec![("c".into(), checker)]);
         assert_eq!(a.tile, 2);
         let (x, y) = slot_origin(&a, "c");
-        assert_eq!(px(&a, x + 1, y + 1), pa);
-        assert_eq!(px(&a, x, y + 1), pa, "left border repeats the left column");
-        assert_eq!(px(&a, x, y + 2), pc);
-        assert_eq!(px(&a, x + 1, y), pa, "top border repeats the top row");
-        assert_eq!(px(&a, x, y), pa, "corner repeats the corner");
-        assert_eq!(px(&a, x + 3, y + 3), [40, 0, 0, 255], "alpha forced opaque");
+        assert_eq!(px(&a, x, y), pa);
+        assert_eq!(px(&a, x + 1, y), pb);
+        assert_eq!(px(&a, x - 1, y), pb, "left margin is the right column");
+        assert_eq!(px(&a, x, y - 1), pc, "top margin is the bottom row");
+        assert_eq!(
+            px(&a, x - 1, y - 1),
+            [40, 0, 0, 255],
+            "corner; alpha opaque"
+        );
+        assert_eq!(px(&a, x + 2, y + 2), pa, "bottom-right margin wraps");
+    }
+
+    #[test]
+    fn mip_levels_never_mix_textures() {
+        let colors: Vec<[u8; 4]> = (0..5).map(|i| [i * 50, 255 - i * 50, 7, 255]).collect();
+        let a = Atlas::build(
+            colors
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (format!("t{i}"), solid(16, *c)))
+                .collect(),
+        );
+        assert_eq!(a.tile, 16);
+        assert_eq!(a.levels(), 5, "16, 8, 4, 2, 1 px");
+        for (level, img) in std::iter::once(&a.rgba).chain(&a.mips).enumerate() {
+            let side = a.side >> level;
+            assert_eq!(img.len(), (side * side * 4) as usize);
+            for (i, c) in colors.iter().enumerate() {
+                let uv = a.uv(&format!("t{i}")).unwrap();
+                let tile = a.tile >> level;
+                // The whole cell, margin included.
+                let half = tile as f32 / 2.0;
+                let x0 = (uv[0] * side as f32 - half).round() as u32;
+                let y0 = (uv[1] * side as f32 - half).round() as u32;
+                for y in y0..y0 + tile * 2 {
+                    for x in x0..x0 + tile * 2 {
+                        let at = ((y * side + x) * 4) as usize;
+                        assert_eq!(&img[at..at + 4], c, "level {level} texture {i}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn odd_widths_round_down_to_a_power_of_two() {
+        let a = Atlas::build(vec![("a".into(), solid(24, [1, 2, 3, 255]))]);
+        assert_eq!(a.tile, 16);
+        assert_eq!(a.levels(), 5);
     }
 
     #[test]
@@ -210,10 +299,10 @@ mod tests {
         ]);
         assert_eq!(a.tile, 16);
         let (x, y) = slot_origin(&a, "big");
-        assert_eq!(px(&a, x + 1, y + 1), [255, 0, 0, 255]);
-        assert_eq!(px(&a, x + 16, y + 1), [0, 0, 255, 255]);
-        assert_eq!(px(&a, x + 8, y + 1), [255, 0, 0, 255]);
-        assert_eq!(px(&a, x + 9, y + 1), [0, 0, 255, 255]);
+        assert_eq!(px(&a, x, y), [255, 0, 0, 255]);
+        assert_eq!(px(&a, x + 15, y), [0, 0, 255, 255]);
+        assert_eq!(px(&a, x + 7, y), [255, 0, 0, 255]);
+        assert_eq!(px(&a, x + 8, y), [0, 0, 255, 255]);
     }
 
     #[test]
