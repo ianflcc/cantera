@@ -134,6 +134,11 @@ impl Renderer {
         &self.scene
     }
 
+    /// The graphics adapter in use, once a GPU render has opened one.
+    pub fn adapter(&self) -> Option<&str> {
+        self.gpu.adapter()
+    }
+
     pub fn render(&mut self, world: &mut World, opts: &Options) -> Result<Rendered, RenderError> {
         check_size(opts.width, opts.height)?;
         let bounds = match (opts.region, world.bounds()) {
