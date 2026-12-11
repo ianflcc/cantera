@@ -1,12 +1,11 @@
 //! What the user is working on: the requested settings, the shown grid with
 //! its edits and history, and the messages to show. No egui here.
 
-use crate::jobs::Converted;
-use cantera_core::export::write_file;
+use crate::jobs::{Converted, Job};
 use cantera_core::version::McVersion;
 use cantera_core::{
-    format_count, BlockGrid, BlockTable, CanteraError, Edit, EditStack, EditedGrid, GridParams,
-    ModelParams, Warning,
+    format_count, BlockTable, CanteraError, Edit, EditStack, EditedGrid, GridParams, ModelParams,
+    Warning,
 };
 use glam::UVec3;
 use std::path::{Path, PathBuf};
@@ -47,6 +46,14 @@ pub struct Project {
     pub applied_gen: u64,
     /// Edits made since the last export.
     pub unsaved: bool,
+    /// Bumped whenever the shown blocks change (edit, undo, redo, new grid).
+    pub revision: u64,
+    /// Non-air blocks of the shown grid, most used first; see
+    /// [`Project::refresh_counts`].
+    pub counts: Arc<Vec<(String, u64)>>,
+    /// Sum of `counts`.
+    pub total: u64,
+    counts_revision: Option<u64>,
     geometry: Option<Geometry>,
 }
 
@@ -65,8 +72,27 @@ impl Project {
             error: None,
             applied_gen: 0,
             unsaved: false,
+            revision: 0,
+            counts: Arc::new(Vec::new()),
+            total: 0,
+            counts_revision: None,
             geometry: None,
         }
+    }
+
+    /// Recounts the blocks when the grid changed since the last call; a
+    /// full pass over the grid, so it must not run every frame.
+    pub fn refresh_counts(&mut self) {
+        if self.counts_revision == Some(self.revision) {
+            return;
+        }
+        let counts = self
+            .edited
+            .as_ref()
+            .map_or_else(Vec::new, EditedGrid::counts);
+        self.total = counts.iter().map(|c| c.1).sum();
+        self.counts = Arc::new(counts);
+        self.counts_revision = Some(self.revision);
     }
 
     fn edit_count(&self) -> usize {
@@ -92,6 +118,7 @@ impl Project {
             return Applied::Ignored;
         }
         self.applied_gen = gen;
+        self.revision += 1;
         self.error = None;
         self.notices.clear();
         self.warnings = c.warnings;
@@ -145,6 +172,7 @@ impl Project {
             );
         }
         self.unsaved = true;
+        self.revision += 1;
         cells
     }
 
@@ -155,6 +183,7 @@ impl Project {
         let cells = e.changes.iter().map(|c| c.pos).collect();
         self.history.undo(grid);
         self.unsaved = true;
+        self.revision += 1;
         cells
     }
 
@@ -165,6 +194,7 @@ impl Project {
         let cells = e.changes.iter().map(|c| c.pos).collect();
         self.history.redo(grid);
         self.unsaved = true;
+        self.revision += 1;
         cells
     }
 
@@ -190,17 +220,28 @@ impl Project {
         changed
     }
 
-    /// Writes the edited grid; the format comes from the extension.
-    pub fn export(&mut self, path: &Path) -> cantera_core::Result<()> {
+    /// The job that writes the shown grid; the format comes from the
+    /// extension. The grid is snapshotted (cheap), so editing can go on.
+    pub fn export_job(&self, path: PathBuf) -> cantera_core::Result<Job> {
         let (Some(grid), Some(mc)) = (self.edited.as_ref(), self.mc) else {
             return Err(CanteraError::Io(std::io::Error::other(
                 "nothing to export yet; open a model first",
             )));
         };
-        let materialized: BlockGrid = grid.materialize();
-        write_file(&materialized, mc, path)?;
-        self.unsaved = false;
-        Ok(())
+        Ok(Job::Export {
+            grid: grid.clone(),
+            mc,
+            path,
+            revision: self.revision,
+        })
+    }
+
+    /// An export of `revision` finished: the edits are saved unless more
+    /// were made since it started.
+    pub fn exported(&mut self, revision: u64) {
+        if revision == self.revision {
+            self.unsaved = false;
+        }
     }
 }
 
@@ -261,7 +302,7 @@ pub fn materials_text(counts: &[(String, u64)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cantera_core::{version, EditKind, SizeSpec};
+    use cantera_core::{version, BlockGrid, EditKind, SizeSpec};
     use serde::Deserialize;
     use std::collections::HashMap;
     use std::io::Read;
@@ -581,6 +622,19 @@ mod tests {
         (size, names)
     }
 
+    fn export_to(p: &Project, path: &Path) {
+        let Job::Export {
+            grid,
+            mc,
+            path: out,
+            ..
+        } = p.export_job(path.to_path_buf()).unwrap()
+        else {
+            unreachable!()
+        };
+        cantera_core::export::write_file(&grid.materialize(), mc, &out).unwrap();
+    }
+
     #[test]
     fn export_matches_materialize() {
         let mut p = project_with(solid(3, STONE));
@@ -598,19 +652,63 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let schem = dir.path().join("out.schem");
-        p.export(&schem).unwrap();
-        assert!(!p.unsaved);
+        export_to(&p, &schem);
         assert_eq!(schem_names(&schem), (m.size, expected.clone()));
 
         let lite = dir.path().join("out.litematic");
-        p.export(&lite).unwrap();
+        export_to(&p, &lite);
         assert_eq!(litematic_names(&lite), (m.size, expected));
     }
 
     #[test]
     fn export_without_a_grid_is_an_error() {
-        let mut p = Project::new(model(4), GridParams::default());
-        let dir = tempfile::tempdir().unwrap();
-        assert!(p.export(&dir.path().join("x.schem")).is_err());
+        let p = Project::new(model(4), GridParams::default());
+        assert!(p.export_job("x.schem".into()).is_err());
+    }
+
+    #[test]
+    fn export_clears_unsaved_only_for_the_exported_state() {
+        let mut p = project_with(solid(2, STONE));
+        paint(&mut p, UVec3::ZERO, DIRT);
+        let exported = p.revision;
+        paint(&mut p, UVec3::ONE, GOLD);
+        p.exported(exported);
+        assert!(p.unsaved, "an edit came after the exported state");
+        p.exported(p.revision);
+        assert!(!p.unsaved);
+    }
+
+    #[test]
+    fn counts_are_recomputed_only_after_a_change() {
+        let mut p = project_with(solid(2, STONE));
+        p.refresh_counts();
+        assert_eq!(
+            (p.counts.as_slice(), p.total),
+            (&[(STONE.to_string(), 8)][..], 8)
+        );
+        let first = p.counts.clone();
+        p.refresh_counts();
+        assert!(Arc::ptr_eq(&first, &p.counts), "no change, no recount");
+        paint(&mut p, UVec3::ZERO, DIRT);
+        p.refresh_counts();
+        assert_eq!(p.counts.len(), 2);
+        p.undo();
+        p.refresh_counts();
+        assert_eq!(p.counts.as_slice(), &[(STONE.to_string(), 8)][..]);
+        p.redo();
+        p.refresh_counts();
+        assert_eq!(p.counts.len(), 2);
+    }
+
+    #[test]
+    fn revision_moves_with_every_change_of_the_grid() {
+        let mut p = project_with(solid(2, STONE));
+        let r0 = p.revision;
+        paint(&mut p, UVec3::ZERO, DIRT);
+        let r1 = p.revision;
+        p.undo();
+        let r2 = p.revision;
+        p.apply(2, converted("a.stl", 4, solid(2, OAK), &[OAK]));
+        assert!(r0 < r1 && r1 < r2 && r2 < p.revision);
     }
 }

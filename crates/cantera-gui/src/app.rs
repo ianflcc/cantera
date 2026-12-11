@@ -10,7 +10,7 @@ use crate::state::{error_message, filter_counts, materials_text, search_blocks, 
 use crate::tools::{apply_tool, outline_cell, Tool, ToolAction};
 use crate::view::atlas::{block_keys, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
-use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, Quad};
+use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, remesh_is_big, Quad};
 use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use cantera_core::{
@@ -47,11 +47,16 @@ struct Meshed {
 }
 
 pub struct CanteraApp {
+    ctx: egui::Context,
     project: Project,
     worker: Worker,
     convert_gen: u64,
     assets_gen: u64,
     colors_gen: u64,
+    export_gen: u64,
+    exporting: bool,
+    /// A full re-mesh is running; edits wait for it instead of racing it.
+    meshing: bool,
     debounce: Debouncer<()>,
     /// Path and model of the last submitted conversion (to undo a refused change).
     committed: (Option<PathBuf>, ModelParams),
@@ -137,6 +142,10 @@ impl CanteraApp {
             .unwrap_or_default();
         let model = settings.model.clone();
         let mut app = CanteraApp {
+            ctx: cc.egui_ctx.clone(),
+            export_gen: 0,
+            exporting: false,
+            meshing: false,
             project: Project::new(model.clone(), settings.grid.clone()),
             worker,
             convert_gen: 0,
@@ -284,7 +293,7 @@ impl CanteraApp {
                     done,
                     total,
                 } => {
-                    if gen == self.convert_gen {
+                    if gen == self.convert_gen || gen == self.export_gen {
                         self.progress = Some((stage, done, total));
                     }
                 }
@@ -297,12 +306,12 @@ impl CanteraApp {
                                 self.camera = OrbitCamera::framing(size.unwrap_or(UVec3::ONE));
                                 self.request_textures();
                                 self.rebuild_atlas(ctx);
-                                self.remesh_all(ctx);
+                                self.remesh_all();
                             }
                             Applied::Rebased => {
                                 self.request_textures();
                                 self.rebuild_atlas(ctx);
-                                self.remesh_all(ctx);
+                                self.remesh_all();
                             }
                             Applied::Ignored => {}
                         }
@@ -315,8 +324,15 @@ impl CanteraApp {
                         self.upload_all();
                     }
                     Ok(Output::ColorsBuilt(path)) => self.colors_built(path),
+                    Ok(Output::Exported { revision, .. }) => {
+                        self.exporting = false;
+                        self.project.exported(revision);
+                    }
                     Err(e) => {
-                        if gen == self.convert_gen {
+                        if gen == self.export_gen {
+                            self.exporting = false;
+                            self.project.error = error_message(&e);
+                        } else if gen == self.convert_gen {
                             self.busy = false;
                             self.project.fail(&e);
                         } else if gen == self.assets_gen {
@@ -331,6 +347,7 @@ impl CanteraApp {
         }
         while let Ok(m) = self.mesh_rx.try_recv() {
             if m.gen == self.mesh_gen {
+                self.meshing = false;
                 self.chunks = m.chunks;
                 self.upload_all();
             }
@@ -639,14 +656,16 @@ impl CanteraApp {
             .collect();
     }
 
-    fn remesh_all(&mut self, ctx: &egui::Context) {
+    /// Meshes the whole grid on a thread; the result replaces every chunk.
+    fn remesh_all(&mut self) {
         let Some(grid) = self.project.edited.clone() else {
             return;
         };
         self.mesh_gen += 1;
+        self.meshing = true;
         let gen = self.mesh_gen;
         let tx = self.mesh_tx.clone();
-        let ctx = ctx.clone();
+        let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let chunks = mesh_all(&grid);
             let _ = tx.send(Meshed { gen, chunks });
@@ -696,7 +715,7 @@ impl CanteraApp {
                 if ui.button("Open… (Ctrl+O)").clicked() {
                     self.pick_model();
                 }
-                let can_export = self.project.edited.is_some();
+                let can_export = self.project.edited.is_some() && !self.exporting;
                 if ui
                     .add_enabled(can_export, egui::Button::new("Export… (Ctrl+E)"))
                     .clicked()
@@ -758,8 +777,13 @@ impl CanteraApp {
         }
         if let Some(path) = dialog.save_file() {
             self.remember_dir(&path);
-            if let Err(e) = self.project.export(&path) {
-                self.project.error = error_message(&e);
+            match self.project.export_job(path) {
+                Ok(job) => {
+                    self.export_gen = self.worker.submit(job);
+                    self.exporting = true;
+                    self.progress = None;
+                }
+                Err(e) => self.project.error = error_message(&e),
             }
         }
     }
@@ -957,11 +981,11 @@ impl CanteraApp {
 
     fn materials_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Materials");
-        let Some(grid) = &self.project.edited else {
+        if self.project.edited.is_none() {
             ui.weak("Nothing converted yet");
             return;
-        };
-        let counts = grid.counts();
+        }
+        let counts = self.project.counts.clone();
         if ui.button("Copy list").clicked() {
             ui.ctx().copy_text(materials_text(&counts));
         }
@@ -1054,6 +1078,10 @@ impl CanteraApp {
         if self.uvs.len() < names {
             self.refresh_uvs();
         }
+        if self.meshing || remesh_is_big(cells.len()) {
+            self.remesh_all();
+            return;
+        }
         let Some(grid) = &self.project.edited else {
             return;
         };
@@ -1124,10 +1152,12 @@ impl CanteraApp {
         ui.horizontal(|ui| {
             if let Some(g) = &self.project.edited {
                 let s = g.size();
-                let total: u64 = g.counts().iter().map(|c| c.1).sum();
-                ui.label(format!("{}×{}×{} · {} blocks", s.x, s.y, s.z, total));
+                ui.label(format!(
+                    "{}×{}×{} · {} blocks",
+                    s.x, s.y, s.z, self.project.total
+                ));
             }
-            if self.busy {
+            if self.busy || self.exporting {
                 let (text, fraction) = match self.progress {
                     Some((stage, done, total)) if total > 0 => {
                         (stage_label(stage), done as f32 / total as f32)
@@ -1154,7 +1184,10 @@ impl CanteraApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(self.project.edited.is_some(), egui::Button::new("Export…"))
+                    .add_enabled(
+                        self.project.edited.is_some() && !self.exporting,
+                        egui::Button::new("Export…"),
+                    )
                     .clicked()
                 {
                     self.export_dialog();
@@ -1422,7 +1455,10 @@ impl CanteraApp {
         if ctx.input_mut(|i| i.consume_shortcut(&open)) {
             self.pick_model();
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&export)) && self.project.edited.is_some() {
+        if ctx.input_mut(|i| i.consume_shortcut(&export))
+            && self.project.edited.is_some()
+            && !self.exporting
+        {
             self.export_dialog();
         }
         if ctx.egui_wants_keyboard_input() {
@@ -1474,6 +1510,7 @@ impl eframe::App for CanteraApp {
             }
         }
         self.handle_events(&ctx);
+        self.project.refresh_counts();
         self.dropped_files(&ctx);
         self.shortcuts(&ctx);
 

@@ -119,6 +119,14 @@ pub fn dirty_chunks(size: UVec3, cells: impl IntoIterator<Item = UVec3>) -> Hash
     out
 }
 
+/// Edits touching more cells than this are re-meshed whole on a thread:
+/// meshing the dirty chunks on the interface thread would stall the window.
+const REMESH_SYNC_CELLS: usize = 20_000;
+
+pub fn remesh_is_big(cells: usize) -> bool {
+    cells > REMESH_SYNC_CELLS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +232,12 @@ mod tests {
             edge_of_grid.into_iter().collect::<Vec<_>>(),
             [UVec3::new(0, 0, 2)]
         );
+    }
+
+    #[test]
+    fn small_edits_remesh_in_place_and_big_ones_on_a_thread() {
+        assert!(!remesh_is_big(1));
+        assert!(!remesh_is_big(20_000));
+        assert!(remesh_is_big(20_001));
     }
 }

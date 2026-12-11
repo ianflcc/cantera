@@ -5,10 +5,11 @@
 //! `Report::is_cancelled`.
 
 use cantera_core::colorgen::build_table;
+use cantera_core::export::write_file;
 use cantera_core::version::McVersion;
 use cantera_core::{
-    match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, GridParams, ModelParams, Pipeline,
-    Report, Stage, TextureLibrary, Warning,
+    match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, EditedGrid, GridParams,
+    ModelParams, Pipeline, Report, Stage, TextureLibrary, Warning,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -33,6 +34,13 @@ pub enum Job {
         packs: Vec<PathBuf>,
         output: PathBuf,
     },
+    /// Writes a snapshot of the edited grid; `revision` says which state.
+    Export {
+        grid: EditedGrid,
+        mc: &'static McVersion,
+        path: PathBuf,
+        revision: u64,
+    },
 }
 
 impl Job {
@@ -41,6 +49,7 @@ impl Job {
             Job::Convert { .. } => 0,
             Job::Textures { .. } => 1,
             Job::BuildColors { .. } => 2,
+            Job::Export { .. } => 3,
         }
     }
 }
@@ -62,6 +71,7 @@ pub enum Output {
     Converted(Box<Converted>),
     Textures(Vec<(String, Option<BlockFaces>)>),
     ColorsBuilt(PathBuf),
+    Exported { path: PathBuf, revision: u64 },
 }
 
 pub enum Event {
@@ -85,7 +95,7 @@ impl Event {
     }
 }
 
-const LANES: usize = 3;
+const LANES: usize = 4;
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
@@ -207,6 +217,17 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             let table = build_table(&jars, &packs, report)?;
             std::fs::write(&output, table.to_json()?)?;
             Ok(Output::ColorsBuilt(output))
+        }
+        Job::Export {
+            grid,
+            mc,
+            path,
+            revision,
+        } => {
+            report.progress(Stage::Export, 0, 1);
+            write_file(&grid.materialize(), mc, &path)?;
+            report.progress(Stage::Export, 1, 1);
+            Ok(Output::Exported { path, revision })
         }
     }
 }
@@ -520,6 +541,54 @@ mod tests {
         }
         let table = cantera_core::BlockTable::load(&output).unwrap();
         assert!(table.get("minecraft:stone").is_some());
+    }
+
+    #[test]
+    fn export_job_writes_a_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Worker::spawn(Box::new(|| {}));
+        w.submit(convert(dir.path(), 8));
+        let Output::Converted(c) = done(&mut w).1.unwrap() else {
+            panic!("expected a conversion");
+        };
+        let mut grid = EditedGrid::new(c.base.clone());
+        let gold = grid.intern("minecraft:gold_block");
+        let e = grid.plan_set(cantera_core::EditKind::Paint, &[(glam::UVec3::ZERO, gold)]);
+        grid.apply(&e);
+        let path = dir.path().join("out.schem");
+        w.submit(Job::Export {
+            grid,
+            mc: c.mc,
+            path: path.clone(),
+            revision: 7,
+        });
+        match done(&mut w).1.unwrap() {
+            Output::Exported { path: p, revision } => {
+                assert_eq!((p, revision), (path.clone(), 7));
+            }
+            _ => panic!("expected an export"),
+        }
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn export_failure_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Worker::spawn(Box::new(|| {}));
+        w.submit(convert(dir.path(), 8));
+        let Output::Converted(c) = done(&mut w).1.unwrap() else {
+            panic!("expected a conversion");
+        };
+        w.submit(Job::Export {
+            grid: EditedGrid::new(c.base.clone()),
+            mc: c.mc,
+            path: dir.path().join("out.txt"),
+            revision: 1,
+        });
+        assert!(matches!(
+            done(&mut w).1,
+            Err(CanteraError::UnsupportedFormat(_))
+        ));
     }
 
     #[test]
