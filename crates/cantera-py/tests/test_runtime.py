@@ -217,6 +217,18 @@ def test_runner_shows_errors_from_the_script_not_the_runner(tmp_path):
     assert "broken.py" in r.stderr
 
 
+def test_runner_traceback_starts_at_the_script_for_relative_paths_and_syntax_errors(tmp_path):
+    (tmp_path / "rel.py").write_text("import cantera as c\nc.World().set((0, 0, 0), 'stoone')\n")
+    r = run("rel.py", cwd=tmp_path)
+    assert r.returncode == 1
+    assert "runpy" not in r.stderr and "_run.py" not in r.stderr, r.stderr
+    assert 'File "rel.py", line 2' in r.stderr
+    (tmp_path / "bad.py").write_text("def (:\n")
+    r = run("bad.py", cwd=tmp_path)
+    assert r.returncode == 1
+    assert "SyntaxError" in r.stderr and "runpy" not in r.stderr, r.stderr
+
+
 def test_runner_missing_script_and_mc_version(tmp_path):
     r = run(tmp_path / "nope.py")
     assert r.returncode == 2 and "no such file" in r.stderr

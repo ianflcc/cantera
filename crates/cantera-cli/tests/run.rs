@@ -162,3 +162,51 @@ fn run_without_a_usable_python_explains_how_to_fix_it() {
         .failure()
         .stderr(predicate::str::contains("is not a file"));
 }
+
+#[test]
+fn run_checks_the_output_before_running_the_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let script = dir.path().join("s.py");
+    std::fs::write(
+        &script,
+        format!("open({:?}, 'w').close()\n", marker.display().to_string()),
+    )
+    .unwrap();
+    // No Python is needed: both problems are found before it starts.
+    cantera()
+        .arg("run")
+        .arg(&script)
+        .arg("-o")
+        .arg(dir.path().join("out.txt"))
+        .args(["--python", "definitely-not-a-python"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unsupported format"));
+    cantera()
+        .arg("run")
+        .arg(&script)
+        .arg("-o")
+        .arg(dir.path().join("nope").join("out.litematic"))
+        .args(["--python", "definitely-not-a-python"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("does not exist"));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn run_survives_non_ascii_output_on_a_pipe() {
+    let Some(py) = python() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("u.py");
+    std::fs::write(&script, "print('caf\\u00e9 \\u2714')\n").unwrap();
+    cantera()
+        .arg("run")
+        .arg(&script)
+        .arg("--python")
+        .arg(&py)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("caf\u{e9} \u{2714}"));
+}

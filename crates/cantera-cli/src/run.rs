@@ -2,7 +2,7 @@
 //! user's own Python, which must have the `cantera` package installed.
 
 use anyhow::{bail, Context, Result};
-use cantera_core::version;
+use cantera_core::{version, OutputFormat};
 use clap::Args;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -129,6 +129,17 @@ pub fn run(args: RunArgs) -> Result<()> {
         bail!("{} is not a file", args.script.display());
     }
     if let Some(out) = &args.output {
+        // Fail now, not after a script that may run for minutes.
+        OutputFormat::from_path(out).map_err(|e| anyhow::anyhow!("{}: {e}", out.display()))?;
+        if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+            if !dir.is_dir() {
+                bail!(
+                    "{}: the folder {} does not exist",
+                    out.display(),
+                    dir.display()
+                );
+            }
+        }
         if out.exists() && !args.force {
             bail!(
                 "{} already exists (use --force to overwrite it)",
@@ -154,6 +165,11 @@ pub fn run(args: RunArgs) -> Result<()> {
         cmd.env("CANTERA_MC_VERSION", v);
     }
     cmd.env("PYTHONUNBUFFERED", "1");
+    // A script that prints a non-ASCII character must not die on a Windows
+    // code page when its output goes to a pipe.
+    if std::env::var_os("PYTHONIOENCODING").is_none() {
+        cmd.env("PYTHONIOENCODING", "utf-8");
+    }
     let status = cmd
         .status()
         .with_context(|| format!("could not start {}", python.shown()))?;
