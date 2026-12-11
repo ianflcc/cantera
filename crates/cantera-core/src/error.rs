@@ -16,6 +16,15 @@ pub enum CanteraError {
     EmptyPalette,
     #[error("unknown block: {0}")]
     UnknownBlock(String),
+    #[error(
+        "invalid block \"{given}\": {reason}{}",
+        suggestion.as_ref().map(|s| format!("; did you mean {s}?")).unwrap_or_default()
+    )]
+    InvalidBlock {
+        given: String,
+        reason: String,
+        suggestion: Option<String>,
+    },
     #[error("color table error: {0}")]
     ColorTable(String),
     #[error("cancelled")]

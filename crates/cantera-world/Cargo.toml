@@ -1,0 +1,19 @@
+[package]
+name = "cantera-world"
+description = "Huge sparse Minecraft builds with parallel shape operations and streaming export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cantera-core = { path = "../cantera-core" }
+glam = "0.29"
+rayon = "1"
+rustc-hash = "2"
+strsim = "0.11"
+flate2 = "1"
+
+[dev-dependencies]
+fastnbt = "2"
+tempfile = "3"
+criterion = "0.5"
