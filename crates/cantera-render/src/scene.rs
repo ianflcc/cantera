@@ -240,6 +240,20 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_whole_world_drops_every_mesh() {
+        let mut w = World::new();
+        fill(&mut w, IVec3::ZERO, IVec3::new(40, 10, 10));
+        let mut s = Scene::new();
+        s.update(&mut w, &full);
+        assert_eq!(s.section_count(), 3);
+        w.clear_all();
+        fill(&mut w, IVec3::new(200, 0, 0), IVec3::new(201, 1, 1));
+        let u = s.update(&mut w, &full);
+        assert_eq!(u.removed, 3);
+        assert_eq!(s.section_count(), 1);
+    }
+
+    #[test]
     fn a_new_wanted_detail_remeshes_that_section() {
         let mut w = World::new();
         fill(&mut w, IVec3::ZERO, IVec3::splat(15));

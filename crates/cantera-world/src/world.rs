@@ -165,6 +165,13 @@ impl World {
         self.dirty.drain().collect()
     }
 
+    /// Empties the world. Unlike `*world = World::new()` it remembers which
+    /// sections held blocks, so a renderer that kept their meshes drops them.
+    pub fn clear_all(&mut self) {
+        self.dirty.extend(self.sections.keys().copied());
+        self.sections.clear();
+    }
+
     /// Number of 16³ sections that exist (the ones never touched do not).
     pub fn section_count(&self) -> usize {
         self.sections.len()
@@ -364,6 +371,19 @@ mod tests {
             SectionKind::Missing
         );
         assert_eq!(w.section_keys(), vec![IVec3::ZERO]);
+    }
+
+    #[test]
+    fn clearing_everything_reports_the_sections_it_emptied() {
+        let mut w = World::new();
+        w.set(IVec3::new(1, 1, 1), block("stone"));
+        w.set(IVec3::new(40, 1, 1), block("stone"));
+        w.take_dirty();
+        w.clear_all();
+        assert_eq!(w.total_blocks(), 0);
+        let mut d = w.take_dirty();
+        d.sort_by_key(|k| k.to_array());
+        assert_eq!(d, vec![IVec3::new(0, 0, 0), IVec3::new(2, 0, 0)]);
     }
 
     #[test]

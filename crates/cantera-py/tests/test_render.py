@@ -180,6 +180,20 @@ def test_rendering_again_after_edits_shows_them(house):
     assert again.rgba() == before.rgba()
 
 
+@pytest.mark.parametrize("backend", ["cpu", "gpu"])
+def test_clearing_the_world_drops_what_was_drawn_before(backend):
+    w = c.World()
+    w.set((0, 0, 0), "stone")
+    try:
+        w.render(size=(80, 80), backend=backend)
+    except RuntimeError:
+        pytest.skip("no GPU adapter")
+    w.clear()
+    w.set((200, 0, 0), "dirt")
+    # Only the dirt may be in the scene, not the stone cleared before.
+    assert w.render(size=(80, 80), backend=backend).quads == 6
+
+
 def test_copy_renders_independently(house):
     other = house.copy()
     other.box((0, 8, 0), (19, 12, 19), "glass")

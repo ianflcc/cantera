@@ -78,12 +78,17 @@ impl Template {
 
     /// The box a paste at `at` with `orient` covers.
     pub fn placed_bounds(&self, at: IVec3, orient: Orient) -> IBox {
+        self.placed(self.bounds, at, orient)
+    }
+
+    /// Where `part` (a box in the template's coordinates) lands in a paste.
+    fn placed(&self, part: IBox, at: IVec3, orient: Orient) -> IBox {
         let map = |p: IVec3| {
             let d = p - self.anchor;
             let (x, z) = orient.offset(d.x, d.z);
             at + IVec3::new(x, d.y, z)
         };
-        IBox::new(map(self.bounds.min), map(self.bounds.max))
+        IBox::new(map(part.min), map(part.max))
     }
 }
 
@@ -128,7 +133,14 @@ impl World {
     /// region are shared with this world, not copied.
     pub fn copy_region(&self, region: IBox, anchor: IVec3) -> Template {
         let mut cells = World::new();
-        for key in region.sections() {
+        // A region far bigger than the build is walked through the build's
+        // sections, not its own.
+        let keys: Vec<IVec3> = if region.section_span() <= self.sections.len() as u64 {
+            region.sections().collect()
+        } else {
+            self.sections.keys().copied().collect()
+        };
+        for key in keys {
             let Some(src) = self.sections.get(&key) else {
                 continue;
             };
@@ -187,7 +199,11 @@ impl World {
                 .map(|(b, _)| (b, intern_unchecked(&orient.state(&b.name()))))
                 .collect()
         };
-        let keys: Vec<IVec3> = dest.sections().filter(|k| !shared.contains(k)).collect();
+        let keys: Vec<IVec3> = self
+            .paste_keys(t, dest, at, orient, mode)
+            .into_iter()
+            .filter(|k| !shared.contains(k))
+            .collect();
         let cells = &t.cells;
         self.update_sections(keys, |key, section| {
             let Some(r) = dest.intersect(&IBox::of_section(key)) else {
@@ -232,6 +248,38 @@ impl World {
             }
         });
         dest
+    }
+
+    /// The sections of `dest` a paste can change: where a block of the
+    /// template lands and, for `Replace`, where the world has blocks to clear.
+    /// Everything else stays empty, however big the template's box is.
+    fn paste_keys(
+        &self,
+        t: &Template,
+        dest: IBox,
+        at: IVec3,
+        orient: Orient,
+        mode: PasteMode,
+    ) -> FxHashSet<IVec3> {
+        let mut keys: FxHashSet<IVec3> = FxHashSet::default();
+        for key in t.cells.sections.keys() {
+            if let Some(part) = t.bounds.intersect(&IBox::of_section(*key)) {
+                keys.extend(t.placed(part, at, orient).sections());
+            }
+        }
+        if mode == PasteMode::Replace {
+            if dest.section_span() <= self.sections.len() as u64 {
+                keys.extend(dest.sections().filter(|k| self.sections.contains_key(k)));
+            } else {
+                keys.extend(
+                    self.sections
+                        .keys()
+                        .filter(|k| dest.intersect(&IBox::of_section(**k)).is_some())
+                        .copied(),
+                );
+            }
+        }
+        keys
     }
 
     /// Clears the blocks of `bounds`.
@@ -537,6 +585,115 @@ mod tests {
         // Nothing outside the region came along.
         assert_eq!(&*w.get(IVec3::new(9, 10, 10)).name(), "minecraft:dirt");
         assert_eq!(&*w.get(IVec3::new(13, 10, 10)).name(), "minecraft:dirt");
+    }
+
+    #[test]
+    fn a_template_box_far_bigger_than_its_blocks_is_cheap() {
+        const FAR: i32 = 1 << 28;
+        let mut w = World::new();
+        w.set(IVec3::new(5, 5, 5), block("stone"));
+        let region = IBox::new(IVec3::new(-FAR, 0, -FAR), IVec3::new(FAR, 20, FAR));
+        let t = w.copy_region(region, IVec3::new(5, 5, 5));
+        assert_eq!(t.block_count(), 1);
+        for orient in [
+            Orient::IDENTITY,
+            Orient {
+                quarter_turns: 1,
+                mirror_x: true,
+                mirror_z: false,
+            },
+        ] {
+            let mut dest = World::new();
+            dest.set(IVec3::new(100, 7, -60), block("dirt"));
+            dest.set(IVec3::new(-3000, 7, 40), block("dirt"));
+            dest.paste(&t, IVec3::new(1000, 5, 1000), orient, PasteMode::Replace);
+            // Replace cleared the old blocks inside the box and put the stone
+            // where the anchor landed.
+            assert_eq!(dest.total_blocks(), 1, "{orient:?}");
+            assert_eq!(
+                &*dest.get(IVec3::new(1000, 5, 1000)).name(),
+                "minecraft:stone"
+            );
+        }
+    }
+
+    #[test]
+    fn paste_matches_a_cell_by_cell_reference_in_every_mode() {
+        // Random contents on both sides, every orientation, aligned and
+        // unaligned offsets, blocks with states: the fast paths (shared
+        // sections, skipped empty sections) must equal the obvious loop.
+        let names = [
+            "stone",
+            "dirt",
+            "oak_stairs[facing=east,half=bottom,shape=inner_left]",
+            "oak_door[facing=south,half=lower,hinge=left]",
+        ];
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for case in 0..24 {
+            let mut src = World::new();
+            for _ in 0..200 {
+                let p = IVec3::new(rnd(40) as i32 - 5, rnd(20) as i32, rnd(40) as i32 - 5);
+                let b = if rnd(4) == 0 {
+                    "air"
+                } else {
+                    names[rnd(4) as usize]
+                };
+                src.set(p, block(b));
+            }
+            let far = 20 + rnd(15) as i32;
+            let region = IBox::new(IVec3::new(-3, 0, -2), IVec3::new(far, 15, 25));
+            let anchor = IVec3::new(rnd(10) as i32, rnd(5) as i32, rnd(10) as i32);
+            let t = src.copy_region(region, anchor);
+            let orient = Orient {
+                quarter_turns: rnd(4) as u8,
+                mirror_x: rnd(2) == 0,
+                mirror_z: rnd(2) == 0,
+            };
+            let at = if case % 2 == 0 {
+                IVec3::new(32, 16, -48) + anchor
+            } else {
+                IVec3::new(rnd(60) as i32 - 30, rnd(30) as i32, rnd(60) as i32 - 30)
+            };
+            for mode in [PasteMode::Replace, PasteMode::IgnoreAir, PasteMode::OnlyAir] {
+                let mut dest = World::new();
+                if case % 3 != 0 {
+                    for _ in 0..300 {
+                        let p =
+                            IVec3::new(rnd(90) as i32 - 40, rnd(40) as i32, rnd(90) as i32 - 40);
+                        dest.set(p, block(names[rnd(2) as usize]));
+                    }
+                }
+                let before = dest.clone();
+                let placed = dest.paste(&t, at, orient, mode);
+                assert_eq!(placed, t.placed_bounds(at, orient));
+                let area = IBox::new(IVec3::splat(-90), IVec3::splat(90));
+                for (p, got) in cells(&dest, area) {
+                    let old = before.get(p);
+                    let want = if placed.contains(p) {
+                        let (ox, oz) = orient.unoffset(p.x - at.x, p.z - at.z);
+                        let s = anchor + IVec3::new(ox, p.y - at.y, oz);
+                        let b = t.cells().get(s);
+                        let b = intern_unchecked(&orient.state(&b.name()));
+                        match mode {
+                            PasteMode::Replace => b,
+                            PasteMode::IgnoreAir if b.is_air() => old,
+                            PasteMode::IgnoreAir => b,
+                            PasteMode::OnlyAir if !b.is_air() && old.is_air() => b,
+                            PasteMode::OnlyAir => old,
+                        }
+                    } else {
+                        old
+                    };
+                    assert_eq!(got, want, "case {case} {mode:?} {orient:?} at {p}");
+                }
+            }
+        }
     }
 
     #[test]

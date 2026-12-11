@@ -365,7 +365,7 @@ impl PyWorld {
     #[pyo3(signature = (shape=None))]
     fn clear(&mut self, py: Python<'_>, shape: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         match shape.filter(|s| !s.is_none()) {
-            None => self.inner = World::new(),
+            None => self.inner.clear_all(),
             Some(s) => {
                 let shape =
                     to_shape(s, "shape").map_err(|e| with_call(py, "World.clear", "shape", e))?;
@@ -433,8 +433,7 @@ impl PyWorld {
     /// shares memory instead of copying it.
     #[pyo3(signature = (template, at=None, rotate=0, mirror=None, mode="replace"))]
     fn paste(
-        &mut self,
-        py: Python<'_>,
+        slf: &Bound<'_, Self>,
         template: &Bound<'_, PyAny>,
         at: Option<&Bound<'_, PyAny>>,
         rotate: i64,
@@ -442,6 +441,9 @@ impl PyWorld {
         mode: &str,
     ) -> PyResult<PyBox> {
         const CALL: &str = "World.paste";
+        let py = slf.py();
+        // The template is read before this world is borrowed for writing, so
+        // `w.paste(w, ...)` works: it pastes a snapshot of itself.
         let t = to_template(template)?;
         let at = match at.filter(|a| !a.is_none()) {
             Some(a) => ivec3(a, "at").map_err(|e| with_call(py, CALL, "at", e))?,
@@ -455,7 +457,9 @@ impl PyWorld {
                 "{CALL}(at): the pasted box would be too large"
             )));
         }
-        let b = py.detach(|| self.inner.paste(&t, at, o, m));
+        let mut this = slf.try_borrow_mut()?;
+        let world = &mut this.inner;
+        let b = py.detach(|| world.paste(&t, at, o, m));
         Ok(PyBox(b))
     }
 
