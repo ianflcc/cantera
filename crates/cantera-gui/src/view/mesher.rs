@@ -1,6 +1,7 @@
 //! Turns a voxel grid into the faces worth drawing, chunk by chunk: a face
 //! is visible when its neighbor is air or outside the grid.
 
+use super::shape::{shape_of, Box16, Shape, CUBE};
 use cantera_core::EditedGrid;
 use glam::{IVec3, UVec3};
 use rayon::prelude::*;
@@ -22,6 +23,10 @@ pub const FACE_DIRS: [IVec3; 6] = [
 pub trait Voxels {
     fn size(&self) -> UVec3;
     fn block(&self, p: UVec3) -> u32;
+    /// How a block is drawn; full cubes unless told otherwise.
+    fn shape(&self, _block: u32) -> &Shape {
+        &CUBE
+    }
 }
 
 impl Voxels for EditedGrid {
@@ -33,13 +38,64 @@ impl Voxels for EditedGrid {
     }
 }
 
-/// One visible face of one cell.
+/// A grid whose blocks are drawn with the shapes their ids ask for.
+pub struct Shaped<'a> {
+    grid: &'a EditedGrid,
+    /// Per block ref of the grid.
+    shapes: Vec<Shape>,
+}
+
+impl<'a> Shaped<'a> {
+    pub fn new(grid: &'a EditedGrid) -> Self {
+        Shaped {
+            grid,
+            shapes: grid.names().iter().map(|n| shape_of(n)).collect(),
+        }
+    }
+}
+
+impl Voxels for Shaped<'_> {
+    fn size(&self) -> UVec3 {
+        self.grid.size()
+    }
+    fn block(&self, p: UVec3) -> u32 {
+        self.grid.cell(p)
+    }
+    fn shape(&self, block: u32) -> &Shape {
+        self.shapes.get(block as usize).unwrap_or(&CUBE)
+    }
+}
+
+/// Faces of the two crossed planes of a plant, after the six box faces.
+pub const CROSS_FACES: std::ops::RangeInclusive<u8> = 6..=9;
+
+/// One visible face of one cell, or one plane of a plant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quad {
     pub cell: UVec3,
-    /// Index into [`FACE_DIRS`].
+    /// Index into [`FACE_DIRS`], or one of [`CROSS_FACES`].
     pub face: u8,
     pub block: u32,
+    /// The box this face belongs to, in sixteenths of the cell.
+    pub min: [u8; 3],
+    pub max: [u8; 3],
+}
+
+impl Quad {
+    /// A face of the full cube of `cell`.
+    pub fn cube_face(cell: UVec3, face: u8, block: u32) -> Quad {
+        Quad::boxed(cell, face, block, ([0; 3], [16; 3]))
+    }
+
+    pub fn boxed(cell: UVec3, face: u8, block: u32, (min, max): Box16) -> Quad {
+        Quad {
+            cell,
+            face,
+            block,
+            min,
+            max,
+        }
+    }
 }
 
 pub fn chunk_count(size: UVec3) -> UVec3 {
@@ -65,17 +121,30 @@ pub fn mesh_chunk(v: &impl Voxels, chunk: UVec3) -> Vec<Quad> {
                 if block == 0 {
                     continue;
                 }
-                for (face, &d) in FACE_DIRS.iter().enumerate() {
-                    let open = match offset(size, cell, d) {
-                        Some(n) => v.block(n) == 0,
-                        None => true,
-                    };
-                    if open {
-                        quads.push(Quad {
-                            cell,
-                            face: face as u8,
-                            block,
-                        });
+                match v.shape(block) {
+                    Shape::Cube => {
+                        for (face, &d) in FACE_DIRS.iter().enumerate() {
+                            let open = match offset(size, cell, d) {
+                                Some(n) => {
+                                    let next = v.block(n);
+                                    next == 0 || *v.shape(next) != Shape::Cube
+                                }
+                                None => true,
+                            };
+                            if open {
+                                quads.push(Quad::cube_face(cell, face as u8, block));
+                            }
+                        }
+                    }
+                    Shape::Boxes(boxes) => {
+                        for b in boxes {
+                            quads.extend((0..6).map(|f| Quad::boxed(cell, f, block, *b)));
+                        }
+                    }
+                    Shape::Cross => {
+                        quads.extend(
+                            CROSS_FACES.map(|f| Quad::boxed(cell, f, block, ([0; 3], [16; 3]))),
+                        );
                     }
                 }
             }
@@ -232,6 +301,87 @@ mod tests {
             edge_of_grid.into_iter().collect::<Vec<_>>(),
             [UVec3::new(0, 0, 2)]
         );
+    }
+
+    struct Shapes {
+        inner: Dense,
+        shapes: Vec<Shape>,
+    }
+
+    impl Voxels for Shapes {
+        fn size(&self) -> UVec3 {
+            self.inner.size
+        }
+        fn block(&self, p: UVec3) -> u32 {
+            self.inner.block(p)
+        }
+        fn shape(&self, block: u32) -> &Shape {
+            &self.shapes[block as usize]
+        }
+    }
+
+    /// Block 1 is a cube, 2 a slab, 3 a plant.
+    fn shaped(size: UVec3) -> Shapes {
+        Shapes {
+            inner: Dense::new(size),
+            shapes: vec![
+                Shape::Cube,
+                Shape::Cube,
+                Shape::Boxes(vec![([0, 0, 0], [16, 8, 16])]),
+                Shape::Cross,
+            ],
+        }
+    }
+
+    #[test]
+    fn a_slab_always_draws_its_six_faces_and_exposes_a_cube_beside_it() {
+        let mut v = shaped(UVec3::splat(3));
+        v.inner.set(UVec3::new(1, 1, 1), 2);
+        assert_eq!(mesh_chunk(&v, UVec3::ZERO).len(), 6);
+        v.inner.set(UVec3::new(0, 1, 1), 1);
+        let quads = mesh_chunk(&v, UVec3::ZERO);
+        // The slab keeps 6; the cube beside it shows all 6 (the slab does not hide its +X face).
+        assert_eq!(quads.len(), 12);
+        let slab_faces = quads.iter().filter(|q| q.block == 2).count();
+        assert_eq!(slab_faces, 6);
+    }
+
+    #[test]
+    fn a_plant_is_four_planes_and_does_not_hide_its_neighbors() {
+        let mut v = shaped(UVec3::splat(3));
+        v.inner.set(UVec3::new(1, 1, 1), 3);
+        v.inner.set(UVec3::new(0, 1, 1), 1);
+        let quads = mesh_chunk(&v, UVec3::ZERO);
+        let plant: Vec<u8> = quads
+            .iter()
+            .filter(|q| q.block == 3)
+            .map(|q| q.face)
+            .collect();
+        assert_eq!(plant, [6, 7, 8, 9]);
+        assert_eq!(quads.iter().filter(|q| q.block == 1).count(), 6);
+    }
+
+    #[test]
+    fn shaped_grid_asks_the_ids() {
+        use cantera_core::BlockGrid;
+        let mut g = EditedGrid::new(std::sync::Arc::new(BlockGrid {
+            size: UVec3::splat(2),
+            palette: vec!["minecraft:air".into(), "minecraft:stone".into()],
+            cells: vec![0; 8],
+        }));
+        let slab = g.intern("minecraft:oak_slab[type=bottom]");
+        let poppy = g.intern("minecraft:poppy");
+        let e = g.plan_set(
+            cantera_core::EditKind::Place,
+            &[(UVec3::ZERO, slab), (UVec3::ONE, poppy)],
+        );
+        g.apply(&e);
+        let shaped = Shaped::new(&g);
+        assert!(matches!(shaped.shape(slab), Shape::Boxes(_)));
+        assert_eq!(*shaped.shape(poppy), Shape::Cross);
+        assert_eq!(*shaped.shape(1), Shape::Cube);
+        assert_eq!(*shaped.shape(999), Shape::Cube, "unknown refs are cubes");
+        assert_eq!(mesh_chunk(&shaped, UVec3::ZERO).len(), 6 + 4);
     }
 
     #[test]

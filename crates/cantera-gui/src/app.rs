@@ -12,12 +12,12 @@ use crate::tools::{
     apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection, BrushShape,
     Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
 };
-use crate::view::atlas::{block_keys, flat_tile, Atlas};
+use crate::view::atlas::{block_keys, block_tiles, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
-use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, remesh_is_big, Quad};
+use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, remesh_is_big, Quad, Shaped};
 use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
-use cantera_core::blockstate::base_id;
+use crate::view::shape::texture_sources;
 use cantera_core::{
     format_count, version, BlockFaces, FillMode, ModelParams, PaletteSource, SizeSpec, Stage, Up,
     PRESETS,
@@ -155,6 +155,24 @@ fn stage_label(stage: Stage) -> &'static str {
     }
 }
 
+/// The textures of a block, from itself or the full block it is made of,
+/// and the flat color to fall back to.
+fn resolve<'a>(
+    faces: &'a HashMap<String, Option<BlockFaces>>,
+    id: &str,
+    table: &cantera_core::BlockTable,
+) -> (Option<&'a BlockFaces>, [u8; 3]) {
+    let mut rgb = None;
+    for source in texture_sources(id) {
+        if let Some(Some(f)) = faces.get(&source) {
+            let color = rgb.or_else(|| table.get(&source).map(|b| b.rgb));
+            return (Some(f), color.unwrap_or(GRAY));
+        }
+        rgb = rgb.or_else(|| table.get(&source).map(|b| b.rgb));
+    }
+    (None, rgb.unwrap_or(GRAY))
+}
+
 fn short_id(id: &str) -> &str {
     id.strip_prefix("minecraft:").unwrap_or(id)
 }
@@ -283,12 +301,16 @@ impl CanteraApp {
             },
         };
         let names = self.project.edited.as_ref().map_or(&[][..], |g| g.names());
-        let ids = table
+        let wanted: Vec<String> = table
             .blocks
             .iter()
-            .map(|b| b.id.as_str())
-            .chain(names.iter().map(|n| base_id(n)));
-        if let Some(ids) = self.texture_requests.wanted(ids) {
+            .map(|b| b.id.clone())
+            .chain(names.iter().flat_map(|n| texture_sources(n)))
+            .collect();
+        if let Some(ids) = self
+            .texture_requests
+            .wanted(wanted.iter().map(String::as_str))
+        {
             self.assets_gen = self.worker.submit(Job::Textures {
                 jars: self.jars.clone(),
                 packs: self.packs.clone(),
@@ -745,14 +767,9 @@ impl CanteraApp {
             .map(|b| b.id.as_str())
             .chain(names.iter().map(String::as_str));
         for id in ids {
-            let id = base_id(id);
-            match self.faces.get(id) {
-                Some(Some(f)) => {
-                    for face in &f.faces {
-                        tiles.push((face.key.clone(), face.image.clone()));
-                    }
-                }
-                _ => tiles.push(flat_tile(table.get(id).map_or(GRAY, |b| b.rgb))),
+            match resolve(&self.faces, id, &table) {
+                (Some(f), _) => tiles.extend(block_tiles(id, f)),
+                (None, rgb) => tiles.push(flat_tile(rgb)),
             }
         }
         let atlas = Atlas::build(tiles);
@@ -782,9 +799,8 @@ impl CanteraApp {
             .names()
             .iter()
             .map(|name| {
-                let name = base_id(name);
-                let faces = self.faces.get(name).and_then(Option::as_ref);
-                block_keys(name, faces, table).map(|k| atlas.uv(&k).unwrap_or(gray))
+                let (faces, rgb) = resolve(&self.faces, name, table);
+                block_keys(name, faces, rgb).map(|k| atlas.uv(&k).unwrap_or(gray))
             })
             .collect();
     }
@@ -800,16 +816,16 @@ impl CanteraApp {
         let tx = self.mesh_tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let chunks = mesh_all(&grid);
+            let chunks = mesh_all(&Shaped::new(&grid));
             let _ = tx.send(Meshed { gen, chunks });
             ctx.request_repaint();
         });
     }
 
     fn uv_of(&self, q: &Quad) -> [f32; 4] {
-        self.uvs
-            .get(q.block as usize)
-            .map_or([0.0; 4], |f| f[q.face as usize])
+        // The planes of a plant show the side texture.
+        let face = if q.face >= 6 { 4 } else { q.face as usize };
+        self.uvs.get(q.block as usize).map_or([0.0; 4], |f| f[face])
     }
 
     fn upload_all(&mut self) {
@@ -1253,8 +1269,9 @@ impl CanteraApp {
         let Some(grid) = &self.project.edited else {
             return;
         };
+        let shaped = Shaped::new(grid);
         for chunk in dirty_chunks(grid.size(), cells.iter().copied()) {
-            let quads = mesh_chunk(grid, chunk);
+            let quads = mesh_chunk(&shaped, chunk);
             if quads.is_empty() {
                 self.chunks.remove(&chunk);
             } else {

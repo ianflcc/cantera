@@ -5,3 +5,4 @@ pub mod camera;
 pub mod mesher;
 pub mod pick;
 pub mod render;
+pub mod shape;

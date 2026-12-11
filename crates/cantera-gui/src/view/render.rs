@@ -7,7 +7,7 @@ use super::mesher::Quad;
 use bytemuck::{Pod, Zeroable};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
-use glam::{Mat4, UVec3};
+use glam::{Mat4, UVec3, Vec3};
 use std::collections::HashMap;
 
 /// Preview face limit; chunks past it are not uploaded (export unaffected).
@@ -37,20 +37,58 @@ const CORNERS: [[[f32; 3]; 4]; 6] = [
 /// Light per face: top brightest, bottom darkest (like the game).
 const SHADE: [f32; 6] = [0.8, 0.8, 1.0, 0.5, 0.6, 0.6];
 
+/// Corners of the planes of a plant, counter-clockwise seen from the side
+/// they face: two diagonals, each facing both ways.
+const CROSS_CORNERS: [[[f32; 3]; 4]; 4] = [
+    [[0., 0., 0.], [1., 0., 1.], [1., 1., 1.], [0., 1., 0.]],
+    [[0., 0., 0.], [0., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+    [[1., 0., 0.], [0., 0., 1.], [0., 1., 1.], [1., 1., 0.]],
+    [[1., 0., 0.], [1., 1., 0.], [0., 1., 1.], [0., 0., 1.]],
+];
+/// Texture coordinates of the corners above: the first plane of each pair
+/// runs bottom-left, bottom-right, top-right, top-left.
+const CROSS_UVS: [[[f32; 2]; 4]; 4] = [
+    [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+    [[0., 1.], [0., 0.], [1., 0.], [1., 1.]],
+    [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+    [[0., 1.], [0., 0.], [1., 0.], [1., 1.]],
+];
+const CROSS_SHADE: f32 = 0.9;
+
 /// The four vertices of a quad (draw as triangles 0-1-2 and 0-2-3).
 pub fn quad_vertices(q: &Quad, uv: [f32; 4]) -> [Vertex; 4] {
-    let face = q.face as usize;
     let base = q.cell.as_vec3();
+    let at = |s: f32, t: f32| [uv[0] + s * (uv[2] - uv[0]), uv[1] + t * (uv[3] - uv[1])];
+    if q.face >= 6 {
+        let plane = (q.face - 6) as usize;
+        return std::array::from_fn(|i| {
+            let c = CROSS_CORNERS[plane][i];
+            let [s, t] = CROSS_UVS[plane][i];
+            Vertex {
+                pos: [base.x + c[0], base.y + c[1], base.z + c[2]],
+                uv: at(s, t),
+                shade: CROSS_SHADE,
+                block: q.block,
+            }
+        });
+    }
+    let face = q.face as usize;
+    let (lo, hi) = (
+        Vec3::from(q.min.map(f32::from)) / 16.0,
+        Vec3::from(q.max.map(f32::from)) / 16.0,
+    );
     CORNERS[face].map(|c| {
-        // Texture coordinates: sides keep the texture's top up.
+        let p = lo + Vec3::from(c) * (hi - lo);
+        // Texture coordinates: sides keep the texture's top up, and a box
+        // smaller than the cell shows the part of the texture it covers.
         let (s, t) = match face {
-            0 | 1 => (c[2], 1.0 - c[1]),
-            4 | 5 => (c[0], 1.0 - c[1]),
-            _ => (c[0], c[2]),
+            0 | 1 => (p.z, 1.0 - p.y),
+            4 | 5 => (p.x, 1.0 - p.y),
+            _ => (p.x, p.z),
         };
         Vertex {
-            pos: [base.x + c[0], base.y + c[1], base.z + c[2]],
-            uv: [uv[0] + s * (uv[2] - uv[0]), uv[1] + t * (uv[3] - uv[1])],
+            pos: (base + p).into(),
+            uv: at(s, t),
             shade: SHADE[face],
             block: q.block,
         }
@@ -414,8 +452,6 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
 mod tests {
     use super::*;
     use crate::view::mesher::FACE_DIRS;
-    use glam::Vec3;
-
     #[test]
     fn shader_is_valid_wgsl() {
         use wgpu::naga;
@@ -432,15 +468,69 @@ mod tests {
     }
 
     #[test]
+    fn a_half_box_shows_half_the_texture() {
+        // Top half of the cell: the side faces cover the upper part of the
+        // texture, the top keeps its full area.
+        let q = Quad::boxed(UVec3::ZERO, 0, 1, ([0, 8, 0], [16, 16, 16]));
+        let v = quad_vertices(&q, [0.0, 0.0, 1.0, 1.0]);
+        let ts: Vec<f32> = v.iter().map(|v| v.uv[1]).collect();
+        assert!(ts.iter().all(|t| *t <= 0.5 + 1e-6), "{ts:?}");
+        let ys: Vec<f32> = v.iter().map(|v| v.pos[1]).collect();
+        assert!(ys.iter().all(|y| *y >= 0.5 - 1e-6));
+        let bottom_half = Quad::boxed(UVec3::ZERO, 0, 1, ([0, 0, 0], [16, 8, 16]));
+        let v = quad_vertices(&bottom_half, [0.0, 0.0, 1.0, 1.0]);
+        assert!(v.iter().all(|v| v.uv[1] >= 0.5 - 1e-6));
+        let top = Quad::boxed(UVec3::ZERO, 2, 1, ([0, 0, 0], [16, 8, 16]));
+        let v = quad_vertices(&top, [0.0, 0.0, 1.0, 1.0]);
+        assert!(v.iter().all(|v| (v.pos[1] - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_box_face_points_outward_from_the_box() {
+        let q = Quad::boxed(UVec3::ZERO, 1, 1, ([4, 0, 4], [12, 16, 12]));
+        let p: Vec<Vec3> = quad_vertices(&q, [0.0, 0.0, 1.0, 1.0])
+            .iter()
+            .map(|v| Vec3::from(v.pos))
+            .collect();
+        let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize();
+        assert!(n.abs_diff_eq(Vec3::NEG_X, 1e-6));
+        assert!(
+            p.iter().all(|c| (c.x - 0.25).abs() < 1e-6),
+            "the -X face is at x = 4/16"
+        );
+    }
+
+    #[test]
+    fn plant_planes_are_flat_cover_the_cell_and_face_opposite_ways() {
+        let planes: Vec<Vec<Vec3>> = (6..=9u8)
+            .map(|face| {
+                let q = Quad::boxed(UVec3::ZERO, face, 1, ([0; 3], [16; 3]));
+                quad_vertices(&q, [0.0, 0.0, 1.0, 1.0])
+                    .iter()
+                    .map(|v| Vec3::from(v.pos))
+                    .collect()
+            })
+            .collect();
+        let normal = |p: &[Vec3]| (p[1] - p[0]).cross(p[2] - p[0]).normalize();
+        for p in &planes {
+            // Coplanar: the fourth corner lies in the plane of the other three.
+            assert!((p[3] - p[0]).dot(normal(p)).abs() < 1e-6);
+            let n2 = (p[2] - p[0]).cross(p[3] - p[0]).normalize();
+            assert!(n2.abs_diff_eq(normal(p), 1e-6), "both triangles agree");
+            assert!(normal(p).y.abs() < 1e-6, "planes stand upright");
+        }
+        assert!(normal(&planes[0]).abs_diff_eq(-normal(&planes[1]), 1e-6));
+        assert!(normal(&planes[2]).abs_diff_eq(-normal(&planes[3]), 1e-6));
+        // The two diagonals are perpendicular.
+        assert!(normal(&planes[0]).dot(normal(&planes[2])).abs() < 1e-6);
+    }
+
+    #[test]
     fn quad_vertices_face_outward() {
         let cell = UVec3::new(3, 4, 5);
         let shades = [0.8, 0.8, 1.0, 0.5, 0.6, 0.6];
         for face in 0..6u8 {
-            let q = Quad {
-                cell,
-                face,
-                block: 9,
-            };
+            let q = Quad::cube_face(cell, face, 9);
             let v = quad_vertices(&q, [0.0, 0.0, 1.0, 1.0]);
             let p: Vec<Vec3> = v.iter().map(|v| Vec3::from(v.pos)).collect();
             let normal = FACE_DIRS[face as usize].as_vec3();

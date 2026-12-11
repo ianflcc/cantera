@@ -4,8 +4,9 @@
 //! filtering at a slot's edge never picks up a neighbor, and halving the
 //! cell for each mip level never mixes two textures.
 
+use super::shape::tint_of;
 pub use cantera_core::mesh::Texture;
-use cantera_core::{BlockFaces, BlockTable};
+use cantera_core::BlockFaces;
 use std::collections::HashMap;
 
 /// Largest atlas side; wgpu's default limit for 2D textures.
@@ -155,15 +156,58 @@ fn hex(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
 
-/// Atlas keys of a block's six faces: its textures when known, else its
-/// color from the table as a flat tile (gray when the table lacks it).
-pub fn block_keys(id: &str, faces: Option<&BlockFaces>, table: &BlockTable) -> [String; 6] {
+/// Atlas key of face `i` of block `id` whose texture is `key`: tinted
+/// faces get their own slot, since the same texture is plain elsewhere.
+fn face_key(id: &str, i: usize, key: &str) -> String {
+    match tint_of(id) {
+        Some((rgb, on)) if on[i] => format!("{key}{}", hex(rgb)),
+        _ => key.to_string(),
+    }
+}
+
+/// Atlas keys of a block's six faces: its textures when known, else `rgb`
+/// as a flat tile.
+pub fn block_keys(id: &str, faces: Option<&BlockFaces>, rgb: [u8; 3]) -> [String; 6] {
     match faces {
-        Some(f) => std::array::from_fn(|i| f.faces[i].key.clone()),
-        None => {
-            let rgb = table.get(id).map_or([128, 128, 128], |b| b.rgb);
-            std::array::from_fn(|_| hex(rgb))
-        }
+        Some(f) => std::array::from_fn(|i| face_key(id, i, &f.faces[i].key)),
+        None => std::array::from_fn(|_| hex(rgb)),
+    }
+}
+
+/// The tiles [`block_keys`] names for a block, tints applied; flat color
+/// blocks need no tile of their own beyond [`flat_tile`].
+pub fn block_tiles(id: &str, faces: &BlockFaces) -> Vec<(String, Texture)> {
+    let tint = tint_of(id);
+    (0..6)
+        .map(|i| {
+            let face = &faces.faces[i];
+            let texture = match tint {
+                Some((rgb, on)) if on[i] => multiply(&face.image, rgb),
+                _ => face.image.clone(),
+            };
+            (face_key(id, i, &face.key), texture)
+        })
+        .collect()
+}
+
+/// `texture` with every pixel's color multiplied by `rgb / 255`.
+fn multiply(texture: &Texture, rgb: [u8; 3]) -> Texture {
+    let scale = |c: u8, m: u8| ((u32::from(c) * u32::from(m) + 127) / 255) as u8;
+    Texture {
+        width: texture.width,
+        height: texture.height,
+        rgba: texture
+            .rgba
+            .iter()
+            .map(|p| {
+                [
+                    scale(p[0], rgb[0]),
+                    scale(p[1], rgb[1]),
+                    scale(p[2], rgb[2]),
+                    p[3],
+                ]
+            })
+            .collect(),
     }
 }
 
@@ -324,11 +368,46 @@ mod tests {
             {"id":"minecraft:red_wool","rgb":[160,39,34],"added":"1.20"}]}"#,
         )
         .unwrap();
-        let keys = block_keys("minecraft:red_wool", None, &table);
+        let rgb = table.get("minecraft:red_wool").unwrap().rgb;
+        let keys = block_keys("minecraft:red_wool", None, rgb);
         assert_eq!(keys, std::array::from_fn(|_| "#a02722".to_string()));
         let (key, tex) = flat_tile([160, 39, 34]);
         assert_eq!(key, "#a02722");
         assert_eq!((tex.width, tex.height), (16, 16));
         assert!(tex.rgba.iter().all(|p| *p == [160, 39, 34, 255]));
+    }
+
+    fn faces_of(gray: u8) -> BlockFaces {
+        BlockFaces {
+            faces: std::array::from_fn(|i| {
+                std::sync::Arc::new(cantera_core::FaceTexture {
+                    key: format!("t{i}"),
+                    image: solid(2, [gray, gray, gray, 255]),
+                })
+            }),
+        }
+    }
+
+    #[test]
+    fn tinted_faces_get_their_own_slot_and_color() {
+        let faces = faces_of(200);
+        let tiles = block_tiles("minecraft:grass_block[snowy=false]", &faces);
+        let keys = block_keys("minecraft:grass_block[snowy=false]", Some(&faces), [0; 3]);
+        assert_eq!(tiles.iter().map(|t| t.0.clone()).collect::<Vec<_>>(), keys);
+        // Only the top (+Y, index 2) is tinted.
+        assert_eq!(keys[2], "t2#91bd59");
+        assert_eq!(keys[0], "t0");
+        assert_eq!(tiles[0].1.rgba[0], [200, 200, 200, 255]);
+        let tinted = tiles[2].1.rgba[0];
+        assert_eq!(tinted, [114, 148, 70, 255]);
+    }
+
+    #[test]
+    fn untinted_blocks_keep_their_texture_keys() {
+        let faces = faces_of(50);
+        let keys = block_keys("minecraft:stone", Some(&faces), [0; 3]);
+        assert_eq!(keys, std::array::from_fn(|i| format!("t{i}")));
+        let tiles = block_tiles("minecraft:stone", &faces);
+        assert!(tiles.iter().all(|t| t.1.rgba[0] == [50, 50, 50, 255]));
     }
 }
