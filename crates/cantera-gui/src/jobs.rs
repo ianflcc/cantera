@@ -1,5 +1,5 @@
-//! Background work for the GUI. Conversions run on one thread and texture /
-//! color-table work on another, so the window never blocks. Every submitted
+//! Background work for the GUI. Conversions, textures and color tables each
+//! run on their own thread (a lane), so the window never blocks. Every submitted
 //! job gets a generation number; only events of the newest generation of
 //! each lane are delivered, and older jobs are told to stop through
 //! `Report::is_cancelled`.
@@ -10,6 +10,7 @@ use cantera_core::{
     match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, GridParams, ModelParams, Pipeline,
     Report, Stage, TextureLibrary, Warning,
 };
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -38,7 +39,8 @@ impl Job {
     fn lane(&self) -> usize {
         match self {
             Job::Convert { .. } => 0,
-            Job::Textures { .. } | Job::BuildColors { .. } => 1,
+            Job::Textures { .. } => 1,
+            Job::BuildColors { .. } => 2,
         }
     }
 }
@@ -82,6 +84,8 @@ impl Event {
         }
     }
 }
+
+const LANES: usize = 3;
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
@@ -241,8 +245,8 @@ fn spawn_lane(
 }
 
 pub struct Worker {
-    lanes: [Sender<(u64, Job)>; 2],
-    latest: [Arc<AtomicU64>; 2],
+    lanes: [Sender<(u64, Job)>; LANES],
+    latest: [Arc<AtomicU64>; LANES],
     events: Receiver<Event>,
     next_gen: u64,
 }
@@ -253,7 +257,7 @@ impl Worker {
     pub fn spawn(repaint: Box<dyn Fn() + Send + Sync>) -> Self {
         let repaint: Repaint = Arc::from(repaint);
         let (event_tx, events) = channel();
-        let latest = [Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0))];
+        let latest = std::array::from_fn(|_| Arc::new(AtomicU64::new(0)));
         let lanes = std::array::from_fn(|i| {
             let (tx, rx) = channel();
             spawn_lane(rx, event_tx.clone(), latest[i].clone(), repaint.clone());
@@ -301,6 +305,46 @@ impl Worker {
             if self.fresh(&e) {
                 return Some(e);
             }
+        }
+    }
+}
+
+/// Which block textures have been asked for. A new request supersedes the
+/// previous one (same lane), so it carries everything still outstanding.
+#[derive(Default)]
+pub struct TextureRequests {
+    received: HashSet<String>,
+    pending: HashSet<String>,
+}
+
+impl TextureRequests {
+    /// Forgets everything (the jars or packs changed).
+    pub fn reset(&mut self) {
+        self.received.clear();
+        self.pending.clear();
+    }
+
+    /// The ids to load when `ids` holds some not yet received or asked
+    /// for: those plus every pending one. `None` when nothing is new.
+    pub fn wanted<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
+        let mut new = false;
+        for id in ids {
+            if !self.received.contains(id) && !self.pending.contains(id) {
+                self.pending.insert(id.to_string());
+                new = true;
+            }
+        }
+        new.then(|| {
+            let mut all: Vec<String> = self.pending.iter().cloned().collect();
+            all.sort();
+            all
+        })
+    }
+
+    pub fn received<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
+        for id in ids {
+            self.pending.remove(id);
+            self.received.insert(id.to_string());
         }
     }
 }
@@ -476,6 +520,23 @@ mod tests {
         }
         let table = cantera_core::BlockTable::load(&output).unwrap();
         assert!(table.get("minecraft:stone").is_some());
+    }
+
+    #[test]
+    fn texture_requests_carry_what_is_outstanding() {
+        let mut r = TextureRequests::default();
+        assert_eq!(r.wanted(["a", "b"]), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(r.wanted(["a"]), None, "already pending");
+        // A newer request (it supersedes the first) keeps the pending ones.
+        assert_eq!(
+            r.wanted(["c"]),
+            Some(vec!["a".into(), "b".into(), "c".into()])
+        );
+        r.received(["a", "b", "c"]);
+        assert_eq!(r.wanted(["a", "c"]), None);
+        assert_eq!(r.wanted(["a", "d"]), Some(vec!["d".into()]));
+        r.reset();
+        assert_eq!(r.wanted(["a"]), Some(vec!["a".into()]));
     }
 
     #[test]

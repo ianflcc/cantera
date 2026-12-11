@@ -1,7 +1,7 @@
 //! The window: menus, panels, viewport and dialogs. Domain logic lives in
 //! `state`, `jobs` and `view`; this file only wires them to egui.
 
-use crate::jobs::{Debouncer, Event, Job, Output, Worker};
+use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
 use crate::settings::{
     default_minecraft_dirs, find_jars_last_played_first, game_version, Autosave, JarCandidate,
     Settings, STORAGE_KEY,
@@ -51,6 +51,7 @@ pub struct CanteraApp {
     worker: Worker,
     convert_gen: u64,
     assets_gen: u64,
+    colors_gen: u64,
     debounce: Debouncer<()>,
     /// Path and model of the last submitted conversion (to undo a refused change).
     committed: (Option<PathBuf>, ModelParams),
@@ -58,6 +59,7 @@ pub struct CanteraApp {
     camera: OrbitCamera,
     render: Option<egui_wgpu::RenderState>,
     faces: HashMap<String, Option<BlockFaces>>,
+    texture_requests: TextureRequests,
     atlas: Option<Atlas>,
     atlas_texture: Option<egui::TextureHandle>,
     /// Atlas UVs of each face, per block ref of the edited grid.
@@ -139,12 +141,14 @@ impl CanteraApp {
             worker,
             convert_gen: 0,
             assets_gen: 0,
+            colors_gen: 0,
             debounce: Debouncer::new(DEBOUNCE),
             committed: (None, model),
             confirm: None,
             camera: OrbitCamera::framing(UVec3::splat(16)),
             render,
             faces: HashMap::new(),
+            texture_requests: TextureRequests::default(),
             atlas: None,
             atlas_texture: None,
             uvs: Vec::new(),
@@ -206,8 +210,15 @@ impl CanteraApp {
                 self.request_convert(false);
             }
         }
+        self.faces.clear();
+        self.texture_requests.reset();
+        self.request_textures();
+    }
+
+    /// Loads the textures of every block of the table and of the grid that
+    /// were not loaded yet (a custom table or an edit can bring new ones).
+    fn request_textures(&mut self) {
         if self.jars.is_empty() {
-            self.faces.clear();
             return;
         }
         let table = match &self.project.table {
@@ -217,12 +228,19 @@ impl CanteraApp {
                 Err(_) => return,
             },
         };
-        let ids = table.blocks.iter().map(|b| b.id.clone()).collect();
-        self.assets_gen = self.worker.submit(Job::Textures {
-            jars: self.jars.clone(),
-            packs: self.packs.clone(),
-            ids,
-        });
+        let names = self.project.edited.as_ref().map_or(&[][..], |g| g.names());
+        let ids = table
+            .blocks
+            .iter()
+            .map(|b| b.id.as_str())
+            .chain(names.iter().map(String::as_str));
+        if let Some(ids) = self.texture_requests.wanted(ids) {
+            self.assets_gen = self.worker.submit(Job::Textures {
+                jars: self.jars.clone(),
+                packs: self.packs.clone(),
+                ids,
+            });
+        }
     }
 
     /// Submits a conversion of the current settings, asking first when it
@@ -277,10 +295,12 @@ impl CanteraApp {
                             Applied::Fresh => {
                                 let size = self.project.edited.as_ref().map(|g| g.size());
                                 self.camera = OrbitCamera::framing(size.unwrap_or(UVec3::ONE));
+                                self.request_textures();
                                 self.rebuild_atlas(ctx);
                                 self.remesh_all(ctx);
                             }
                             Applied::Rebased => {
+                                self.request_textures();
                                 self.rebuild_atlas(ctx);
                                 self.remesh_all(ctx);
                             }
@@ -288,7 +308,9 @@ impl CanteraApp {
                         }
                     }
                     Ok(Output::Textures(faces)) => {
-                        self.faces = faces.into_iter().collect();
+                        self.texture_requests
+                            .received(faces.iter().map(|(id, _)| id.as_str()));
+                        self.faces.extend(faces);
                         self.rebuild_atlas(ctx);
                         self.upload_all();
                     }
@@ -299,6 +321,9 @@ impl CanteraApp {
                             self.project.fail(&e);
                         } else if gen == self.assets_gen {
                             self.assets_failed(ctx, &e);
+                        } else if gen == self.colors_gen {
+                            self.building_colors = false;
+                            self.settings_error = error_message(&e);
                         }
                     }
                 },
@@ -325,8 +350,8 @@ impl CanteraApp {
     }
 
     fn assets_failed(&mut self, ctx: &egui::Context, e: &cantera_core::CanteraError) {
-        self.building_colors = false;
         self.faces.clear();
+        self.texture_requests.reset();
         self.settings_error = error_message(e);
         self.rebuild_atlas(ctx);
         self.upload_all();
@@ -548,7 +573,7 @@ impl CanteraApp {
                 .save_file()
             {
                 self.building_colors = true;
-                self.assets_gen = self.worker.submit(Job::BuildColors {
+                self.colors_gen = self.worker.submit(Job::BuildColors {
                     jars: self.jars.clone(),
                     packs: self.packs.clone(),
                     output,
@@ -565,14 +590,20 @@ impl CanteraApp {
             return;
         };
         let mut tiles = vec![flat_tile(GRAY)];
-        for block in &table.blocks {
-            match self.faces.get(&block.id) {
+        let names = self.project.edited.as_ref().map_or(&[][..], |g| g.names());
+        let ids = table
+            .blocks
+            .iter()
+            .map(|b| b.id.as_str())
+            .chain(names.iter().map(String::as_str));
+        for id in ids {
+            match self.faces.get(id) {
                 Some(Some(f)) => {
                     for face in &f.faces {
                         tiles.push((face.key.clone(), face.image.clone()));
                     }
                 }
-                _ => tiles.push(flat_tile(block.rgb)),
+                _ => tiles.push(flat_tile(table.get(id).map_or(GRAY, |b| b.rgb))),
             }
         }
         let atlas = Atlas::build(tiles);
