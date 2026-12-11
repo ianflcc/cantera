@@ -163,6 +163,14 @@ mostrando lo mismo que antes.
 rotaciones aleatorias tarda menos de 2 s, la memoria apenas sube, y las
 escaleras y puertas rotadas se ven correctas en Minecraft.
 
+**Estado: completada (2026-12-11).** Medido en esta máquina: 500 pastes de una
+plantilla de 50 653 bloques mezclados, con rotación y espejo al azar, tardan
+0.29 s y la memoria sube ~28 MB (objetivo: < 2 s). Cubierta por tests de Rust
+(paste contra una referencia celda por celda en todos los modos y
+orientaciones) y de Python (`tests/test_templates.py`). Las escaleras y puertas
+rotadas se comprueban por estado de bloque; la comprobación visual dentro del
+juego queda para la aceptación manual.
+
 ---
 
 ## Fase 5: generación procedural y numpy
