@@ -21,4 +21,4 @@ pub use geom::IBox;
 pub use glam::{DVec3, IVec2, IVec3, UVec3};
 pub use pattern::{mix, Pattern};
 pub use shape::{Axis, Coverage, Cuboid, Cylinder, Ellipsoid, Prism, Shape};
-pub use world::World;
+pub use world::{SectionKind, World};

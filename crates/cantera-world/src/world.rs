@@ -13,6 +13,19 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct World {
     pub(crate) sections: FxHashMap<IVec3, Arc<Section>>,
+    /// Sections touched since the last [`World::take_dirty`].
+    dirty: FxHashSet<IVec3>,
+}
+
+/// What a section holds, as [`World::read_section`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionKind {
+    /// The section was never touched (or is all air): `out` is not written.
+    Missing,
+    /// One block fills the whole section: `out` is not written.
+    Uniform(BlockId),
+    /// Mixed blocks: `out` holds the 4096 cells, `x + z*16 + y*256`.
+    Cells,
 }
 
 impl World {
@@ -31,6 +44,7 @@ impl World {
         if b == BlockId::AIR && !self.sections.contains_key(&key) {
             return;
         }
+        self.dirty.insert(key);
         let section = self
             .sections
             .entry(key)
@@ -65,6 +79,7 @@ impl World {
         f: impl Fn(IVec3, &mut Section) + Sync,
     ) {
         let unique: FxHashSet<IVec3> = keys.into_iter().collect();
+        self.dirty.extend(unique.iter().copied());
         let mut work: Vec<(IVec3, Arc<Section>)> = unique
             .into_iter()
             .map(|k| {
@@ -116,6 +131,34 @@ impl World {
 
     pub fn total_blocks(&self) -> u64 {
         self.counts().iter().map(|(_, n)| n).sum()
+    }
+
+    /// Keys of the sections that exist, in no particular order.
+    pub fn section_keys(&self) -> Vec<IVec3> {
+        self.sections.keys().copied().collect()
+    }
+
+    /// Copies the 4096 cells of the section at `key` into `out` when it
+    /// holds mixed blocks; see [`SectionKind`].
+    pub fn read_section(&self, key: IVec3, out: &mut [BlockId; 4096]) -> SectionKind {
+        match self.sections.get(&key).map(|s| &**s) {
+            None => SectionKind::Missing,
+            Some(Section::Uniform(b)) if b.is_air() => SectionKind::Missing,
+            Some(Section::Uniform(b)) => SectionKind::Uniform(*b),
+            Some(s) if s.is_air() => SectionKind::Missing,
+            Some(s) => {
+                for (i, cell) in out.iter_mut().enumerate() {
+                    *cell = s.get(i);
+                }
+                SectionKind::Cells
+            }
+        }
+    }
+
+    /// The sections changed (or emptied) since the last call, for
+    /// incremental re-meshing. Cloning a world clones its pending changes.
+    pub fn take_dirty(&mut self) -> Vec<IVec3> {
+        self.dirty.drain().collect()
     }
 
     /// Number of 16³ sections that exist (the ones never touched do not).
@@ -288,5 +331,59 @@ mod tests {
         w.compact();
         assert_eq!(w.get(IVec3::new(1, 2, 3)), s);
         assert_eq!(w.counts(), vec![(s, 1)]);
+    }
+
+    #[test]
+    fn read_section_reports_missing_uniform_and_cells() {
+        let mut w = World::new();
+        let (s, d) = (block("stone"), block("dirt"));
+        let mut out = [BlockId::AIR; 4096];
+        assert_eq!(w.read_section(IVec3::ZERO, &mut out), SectionKind::Missing);
+        w.fill(
+            &crate::shape::Cuboid(IBox::new(IVec3::ZERO, IVec3::splat(15))),
+            &crate::pattern::Pattern::Block(s),
+        );
+        assert_eq!(
+            w.read_section(IVec3::ZERO, &mut out),
+            SectionKind::Uniform(s)
+        );
+        w.set(IVec3::new(1, 2, 3), d);
+        assert_eq!(w.read_section(IVec3::ZERO, &mut out), SectionKind::Cells);
+        assert_eq!(out[1 + 3 * 16 + 2 * 256], d);
+        assert_eq!(out[0], s);
+        // An all-air section left behind reads as missing.
+        let mut a = World::new();
+        a.set(IVec3::new(-1, -1, -1), s);
+        a.set(IVec3::new(-1, -1, -1), BlockId::AIR);
+        assert_eq!(
+            a.read_section(IVec3::splat(-1), &mut out),
+            SectionKind::Missing
+        );
+        assert_eq!(w.section_keys(), vec![IVec3::ZERO]);
+    }
+
+    #[test]
+    fn dirty_sections_are_reported_once() {
+        let mut w = World::new();
+        let s = block("stone");
+        assert!(w.take_dirty().is_empty());
+        w.set(IVec3::new(1, 1, 1), s);
+        w.set(IVec3::new(20, 1, 1), s);
+        w.set(IVec3::new(2, 1, 1), s);
+        let mut d = w.take_dirty();
+        d.sort_by_key(|k| k.to_array());
+        assert_eq!(d, vec![IVec3::new(0, 0, 0), IVec3::new(1, 0, 0)]);
+        assert!(w.take_dirty().is_empty());
+        w.fill(
+            &crate::shape::Ellipsoid::sphere(IVec3::new(8, 8, 8), 12.0),
+            &crate::pattern::Pattern::Block(s),
+        );
+        assert!(w.take_dirty().len() > 1);
+        // Removing the last block still reports the section: its mesh must go.
+        let mut x = World::new();
+        x.set(IVec3::ZERO, s);
+        x.take_dirty();
+        x.set(IVec3::ZERO, BlockId::AIR);
+        assert_eq!(x.take_dirty(), vec![IVec3::ZERO]);
     }
 }
