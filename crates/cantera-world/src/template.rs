@@ -9,8 +9,10 @@ use crate::orient::Orient;
 use crate::section::Section;
 use crate::shape::Cuboid;
 use crate::world::World;
+use cantera_core::BlockGrid;
 use glam::IVec3;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 /// What a paste does with the cells it covers.
@@ -82,6 +84,41 @@ impl Template {
             at + IVec3::new(x, d.y, z)
         };
         IBox::new(map(self.bounds.min), map(self.bounds.max))
+    }
+}
+
+impl Template {
+    /// A dense grid (a loaded schematic, a converted model) as a template
+    /// whose box is the whole grid, air included. Block ids from files may
+    /// come from mods, so they are not checked against the registry.
+    pub fn from_grid(grid: &BlockGrid, anchor: IVec3) -> Template {
+        let ids: Vec<BlockId> = grid.palette.iter().map(|n| intern_unchecked(n)).collect();
+        let size = grid.size.as_ivec3();
+        let bounds = IBox::new(IVec3::ZERO, size - IVec3::ONE);
+        let mut cells = World::new();
+        cells.update_sections(bounds.sections(), |key, section| {
+            let Some(r) = bounds.intersect(&IBox::of_section(key)) else {
+                return;
+            };
+            for y in r.min.y..=r.max.y {
+                for z in r.min.z..=r.max.z {
+                    for x in r.min.x..=r.max.x {
+                        let i = grid.index(glam::UVec3::new(x as u32, y as u32, z as u32));
+                        let b = ids[usize::from(grid.cells[i])];
+                        if !b.is_air() {
+                            section.set(local(IVec3::new(x, y, z)), b);
+                        }
+                    }
+                }
+            }
+        });
+        Template::new(cells, bounds, anchor)
+    }
+
+    /// Loads a `.schem`, `.litematic` or vanilla `.nbt` structure file.
+    pub fn load(path: &Path, anchor: IVec3) -> cantera_core::Result<Template> {
+        let imported = cantera_core::import::read_file(path)?;
+        Ok(Template::from_grid(&imported.grid, anchor))
     }
 }
 
@@ -248,6 +285,25 @@ mod tests {
             }
         }
         v
+    }
+
+    #[test]
+    fn loads_every_file_format_and_pastes_it_like_the_original() {
+        let src = house();
+        let b = src.bounds().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["schem", "litematic"] {
+            let path = dir.path().join(format!("h.{ext}"));
+            src.save(&path, cantera_core::version::latest(), None, &cantera_core::NoReport)
+                .unwrap();
+            let t = Template::load(&path, IVec3::ZERO).unwrap();
+            assert_eq!(t.block_count(), src.total_blocks(), "{ext}");
+            assert_eq!(t.bounds(), IBox::new(IVec3::ZERO, b.max - b.min), "{ext}");
+            for (p, blk) in cells(&src, b) {
+                assert_eq!(t.cells().get(p - b.min), blk, "{ext} {p}");
+            }
+        }
+        assert!(Template::load(&dir.path().join("missing.schem"), IVec3::ZERO).is_err());
     }
 
     #[test]
