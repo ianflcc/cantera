@@ -234,6 +234,19 @@ pub fn search_blocks<'a>(table: &'a BlockTable, query: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// Rows of the materials list whose id (without namespace) contains
+/// `query`, ignoring case; an empty query keeps everything.
+pub fn filter_counts<'a>(counts: &'a [(String, u64)], query: &str) -> Vec<&'a (String, u64)> {
+    let query = query.trim().to_lowercase();
+    counts
+        .iter()
+        .filter(|(id, _)| {
+            let name = id.split_once(':').map_or(id.as_str(), |(_, n)| n);
+            name.to_lowercase().contains(&query)
+        })
+        .collect()
+}
+
 /// The materials list for the clipboard: one `id count` line per block.
 pub fn materials_text(counts: &[(String, u64)]) -> String {
     counts
@@ -443,6 +456,25 @@ mod tests {
             search_blocks(&table, "minecraft").is_empty(),
             "namespace is not searched"
         );
+    }
+
+    #[test]
+    fn filter_counts_matches_name_ignoring_case() {
+        let counts = vec![
+            (STONE.to_string(), 5),
+            ("minecraft:red_wool".to_string(), 3),
+            ("minecraft:white_wool".to_string(), 2),
+        ];
+        let ids = |q: &str| -> Vec<String> {
+            filter_counts(&counts, q)
+                .into_iter()
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        assert_eq!(ids("WOOL"), ["minecraft:red_wool", "minecraft:white_wool"]);
+        assert_eq!(ids("  "), ids(""));
+        assert_eq!(ids("").len(), 3);
+        assert!(ids("minecraft").is_empty());
     }
 
     #[test]

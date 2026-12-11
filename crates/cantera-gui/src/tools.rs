@@ -55,6 +55,16 @@ pub fn apply_tool(tool: Tool, hit: Hit, active: BlockRef, grid: &EditedGrid) -> 
     }
 }
 
+/// The cell to outline under the cursor: where Place would put the new
+/// block, the hit cell for the other tools.
+pub fn outline_cell(tool: Tool, hit: Hit, size: glam::UVec3) -> Option<glam::UVec3> {
+    match tool {
+        Tool::Orbit => None,
+        Tool::Place => neighbor(size, hit.cell, hit.face),
+        _ => Some(hit.cell),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +155,23 @@ mod tests {
             apply_tool(Tool::Eyedropper, TOP, 0, &g),
             ToolAction::SetActive(1)
         ));
+    }
+
+    #[test]
+    fn place_outlines_the_new_cell() {
+        let size = UVec3::splat(3);
+        assert_eq!(
+            outline_cell(Tool::Place, TOP, size),
+            Some(UVec3::new(1, 1, 1))
+        );
+        assert_eq!(outline_cell(Tool::Paint, TOP, size), Some(TOP.cell));
+        assert_eq!(outline_cell(Tool::Remove, TOP, size), Some(TOP.cell));
+        assert_eq!(outline_cell(Tool::Orbit, TOP, size), None);
+        let edge = Hit {
+            cell: UVec3::new(2, 0, 1),
+            face: 0,
+        };
+        assert_eq!(outline_cell(Tool::Place, edge, size), None);
     }
 
     #[test]

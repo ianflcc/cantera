@@ -3,8 +3,10 @@
 
 use crate::jobs::{Debouncer, Event, Job, Output, Worker};
 use crate::settings::{default_minecraft_dirs, find_jars, JarCandidate, Settings, STORAGE_KEY};
-use crate::state::{error_message, materials_text, search_blocks, Applied, Project};
-use crate::tools::{apply_tool, Tool, ToolAction};
+use crate::state::{
+    error_message, filter_counts, materials_text, search_blocks, Applied, Project,
+};
+use crate::tools::{apply_tool, outline_cell, Tool, ToolAction};
 use crate::view::atlas::{block_keys, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
 use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, Quad};
@@ -75,6 +77,7 @@ pub struct CanteraApp {
     active_query: String,
     replace_from: Option<String>,
     replace_query: String,
+    materials_query: String,
     jars: Vec<PathBuf>,
     packs: Vec<PathBuf>,
     last_dir: Option<PathBuf>,
@@ -157,6 +160,7 @@ impl CanteraApp {
             active_query: String::new(),
             replace_from: None,
             replace_query: String::new(),
+            materials_query: String::new(),
             jars: settings.jars.clone(),
             packs: settings.packs.clone(),
             last_dir: settings.last_dir.clone(),
@@ -945,13 +949,21 @@ impl CanteraApp {
             });
             ui.separator();
         }
+        ui.horizontal(|ui| {
+            ui.label("Search");
+            ui.text_edit_singleline(&mut self.materials_query);
+        });
+        let rows = filter_counts(&counts, &self.materials_query);
+        if rows.len() < counts.len() {
+            ui.weak(format!("{} of {} blocks", rows.len(), counts.len()));
+        }
         let mut clicked = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("materials")
                 .num_columns(3)
                 .striped(true)
                 .show(ui, |ui| {
-                    for (id, n) in &counts {
+                    for (id, n) in rows {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
                         self.paint_swatch(ui, rect, id);
@@ -1198,8 +1210,12 @@ impl CanteraApp {
                 highlight: self.highlight,
             },
         ));
-        if let Some(hit) = hover.filter(|_| self.tool != Tool::Orbit) {
-            paint_cell_outline(ui.painter(), rect, view_proj, hit.cell);
+        let size = self.project.edited.as_ref().map(|g| g.size());
+        if let Some(cell) = hover
+            .zip(size)
+            .and_then(|(hit, size)| outline_cell(self.tool, hit, size))
+        {
+            paint_cell_outline(ui.painter(), rect, view_proj, cell);
         }
     }
 
