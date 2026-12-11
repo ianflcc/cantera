@@ -2,10 +2,11 @@
 
 use crate::block::{to_block, PyBlock};
 use crate::errors::{describe, from_core, with_call, CanteraWarning};
-use crate::geom::{extent, ivec3, to_box, PyBox};
+use crate::geom::{extent, ivec3, to_box, volume, PyBox};
 use crate::pattern::to_pattern;
 use crate::render::{self, PyImage, RenderCache};
 use crate::shapes::{check_length, parse_axis, to_shape, AnyShape};
+use crate::template::{to_template, PyTemplate};
 use cantera_core::version::McVersion;
 use cantera_core::version::{find, latest};
 use cantera_core::CollectReport;
@@ -41,6 +42,12 @@ pub struct PyWorld {
     inner: World,
     version: &'static McVersion,
     renders: RenderCache,
+}
+
+impl PyWorld {
+    pub fn world(&self) -> &World {
+        &self.inner
+    }
 }
 
 fn too_big(shape: &impl Shape, call: &str) -> PyResult<()> {
@@ -369,13 +376,87 @@ impl PyWorld {
         Ok(())
     }
 
-    /// A copy that shares memory with this world until either is edited.
-    fn copy(&self) -> PyWorld {
-        PyWorld {
-            inner: self.inner.clone(),
-            version: self.version,
-            renders: RenderCache::default(),
+    /// With no argument, a copy of the whole world that shares memory with
+    /// it until either is edited. With `region` (a `Box` or two corners), a
+    /// `Template` of those blocks, air included, whose `anchor` (a world
+    /// position, default the region's lowest corner) lands on the paste
+    /// position.
+    #[pyo3(signature = (region=None, anchor=None))]
+    fn copy(
+        &self,
+        py: Python<'_>,
+        region: Option<&Bound<'_, PyAny>>,
+        anchor: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        const CALL: &str = "World.copy";
+        let Some(region) = region.filter(|r| !r.is_none()) else {
+            if anchor.is_some_and(|a| !a.is_none()) {
+                return Err(PyValueError::new_err(format!(
+                    "{CALL}(anchor): an anchor only makes sense with a region"
+                )));
+            }
+            let copy = PyWorld {
+                inner: self.inner.clone(),
+                version: self.version,
+                renders: RenderCache::default(),
+            };
+            return Ok(Py::new(py, copy)?.into_any());
+        };
+        let b = to_box(region, "region").map_err(|e| with_call(py, CALL, "region", e))?;
+        if volume(&b) > u128::from(u64::MAX / 2) {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}(region): the region is too large ({} blocks)",
+                volume(&b)
+            )));
         }
+        let anchor = match anchor.filter(|a| !a.is_none()) {
+            Some(a) => ivec3(a, "anchor").map_err(|e| with_call(py, CALL, "anchor", e))?,
+            None => b.min,
+        };
+        let t = py.detach(|| self.inner.copy_region(b, anchor));
+        Ok(Py::new(py, PyTemplate(t))?.into_any())
+    }
+
+    /// Puts a `Template` (or another `World`) into this world so that its
+    /// anchor lands on `at` (default `(0, 0, 0)`), and returns the `Box`
+    /// it covers.
+    ///
+    /// `rotate` turns it 0, 90, 180 or 270 degrees clockwise seen from above
+    /// and `mirror` flips it (`"x"`, `"z"` or `"xz"`); mirror happens first.
+    /// Block states turn too: stairs, doors, logs, fences, signs, rails,
+    /// chests and the like keep facing the right way. `mode` is `"replace"`
+    /// (everything in the template's box overwrites, air included),
+    /// `"ignore_air"` (only its solid blocks are written) or `"only_air"`
+    /// (its blocks fill only empty places).
+    ///
+    /// Pasting the same template at multiples of 16 blocks into empty space
+    /// shares memory instead of copying it.
+    #[pyo3(signature = (template, at=None, rotate=0, mirror=None, mode="replace"))]
+    fn paste(
+        &mut self,
+        py: Python<'_>,
+        template: &Bound<'_, PyAny>,
+        at: Option<&Bound<'_, PyAny>>,
+        rotate: i64,
+        mirror: Option<&str>,
+        mode: &str,
+    ) -> PyResult<PyBox> {
+        const CALL: &str = "World.paste";
+        let t = to_template(template)?;
+        let at = match at.filter(|a| !a.is_none()) {
+            Some(a) => ivec3(a, "at").map_err(|e| with_call(py, CALL, "at", e))?,
+            None => IVec3::ZERO,
+        };
+        let o = crate::template::orient(rotate, mirror)?;
+        let m = crate::template::mode(mode)?;
+        let placed = t.placed_bounds(at, o);
+        if volume(&placed) > u128::from(u64::MAX / 2) {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}(at): the pasted box would be too large"
+            )));
+        }
+        let b = py.detach(|| self.inner.paste(&t, at, o, m));
+        Ok(PyBox(b))
     }
 
     /// A picture of the build, to see what you made.

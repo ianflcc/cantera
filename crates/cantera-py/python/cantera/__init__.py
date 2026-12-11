@@ -27,15 +27,19 @@ from ._cantera import (
     SaveSummary,
     Sphere,
     Stats,
+    Template,
     Vec3,
     VersionError,
     World,
     __version__,
     block_info,
     find_blocks,
+    from_model,
+    load,
     mix,
     versions,
 )
+from ._template import template
 
 __all__ = [
     "Block",
@@ -53,12 +57,16 @@ __all__ = [
     "SaveSummary",
     "Sphere",
     "Stats",
+    "Template",
     "Vec3",
     "VersionError",
     "World",
     "__version__",
     "block_info",
     "find_blocks",
+    "from_model",
+    "load",
     "mix",
+    "template",
     "versions",
 ]

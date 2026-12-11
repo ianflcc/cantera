@@ -294,8 +294,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for ext in ["schem", "litematic"] {
             let path = dir.path().join(format!("h.{ext}"));
-            src.save(&path, cantera_core::version::latest(), None, &cantera_core::NoReport)
-                .unwrap();
+            src.save(
+                &path,
+                cantera_core::version::latest(),
+                None,
+                &cantera_core::NoReport,
+            )
+            .unwrap();
             let t = Template::load(&path, IVec3::ZERO).unwrap();
             assert_eq!(t.block_count(), src.total_blocks(), "{ext}");
             assert_eq!(t.bounds(), IBox::new(IVec3::ZERO, b.max - b.min), "{ext}");

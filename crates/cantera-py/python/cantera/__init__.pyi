@@ -39,7 +39,7 @@ argument type raises ``TypeError``, a wrong value ``ValueError``.
 """
 
 from os import PathLike
-from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union, overload
 
 __version__: str
 
@@ -296,6 +296,24 @@ class Image:
     def save(self, path: Union[str, PathLike[str]]) -> None:
         """Writes the picture as a PNG file."""
 
+class Template:
+    """A region of blocks with an anchor point, pasted with ``World.paste``.
+
+    Get one from ``World.copy(region)``, ``load(path)``, ``from_model(path)``
+    or ``template(script)``.
+    """
+
+    bounds: Box
+    """The box it covers in its own coordinates (air inside counts)."""
+    anchor: Vec3
+    """The point that lands on the paste position."""
+    size: Vec3
+    """Width, height and depth of the box."""
+    def with_anchor(self, anchor: Coord) -> Template:
+        """The same blocks with another anchor."""
+    def __len__(self) -> int:
+        """Number of non-air blocks."""
+
 class World:
     """A Minecraft build of any size.
 
@@ -376,8 +394,45 @@ class World:
         """
     def clear(self, shape: Optional[ShapeLike] = None) -> None:
         """Turns the blocks of ``shape`` into air; with no shape, empties the whole world."""
+    @overload
     def copy(self) -> World:
-        """A copy that shares memory with this world until either is edited."""
+        """A copy of the whole world that shares memory with it until either is edited."""
+    @overload
+    def copy(self, region: RegionLike, anchor: Optional[Coord] = None) -> Template:
+        """The blocks of ``region`` (air included) as a ``Template``.
+
+        ``anchor`` is a world position that lands on the paste position; it
+        defaults to the region's lowest corner. Sections wholly inside the
+        region are shared, not copied.
+        """
+    def paste(
+        self,
+        template: Union[Template, World],
+        at: Optional[Coord] = None,
+        rotate: int = 0,
+        mirror: Optional[str] = None,
+        mode: str = "replace",
+    ) -> Box:
+        """Puts a ``Template`` (or another ``World``) here so its anchor lands
+        on ``at`` (default ``(0, 0, 0)``); returns the ``Box`` it covers.
+
+        ``rotate`` is 0, 90, 180 or 270 degrees clockwise seen from above;
+        ``mirror`` is ``"x"``, ``"z"`` or ``"xz"`` and happens first. Block
+        states turn too: stairs, doors, logs, fences, signs, rails, chests and
+        similar blocks keep facing the right way.
+
+        ``mode``: ``"replace"`` overwrites everything in the template's box,
+        air included; ``"ignore_air"`` writes only its solid blocks;
+        ``"only_air"`` writes its blocks only where this world is empty.
+
+        Pasting the same template at multiples of 16 blocks into empty space
+        shares memory instead of copying, so a hundred identical houses cost
+        about one.
+
+        >>> house = w.copy(((0, 0, 0), (9, 5, 9)))
+        >>> for i in range(10):
+        ...     w2.paste(house, (i * 16, 0, 0), rotate=90 * (i % 4))
+        """
     def compact(self) -> None:
         """Frees memory held by sections that are all air or hold stale palette entries."""
     def count(self, block: Optional[BlockLike] = None) -> int:
@@ -449,6 +504,52 @@ class World:
         """
     def __len__(self) -> int:
         """Number of non-air blocks."""
+
+def load(path: Union[str, PathLike[str]], anchor: Optional[Coord] = None) -> Template:
+    """Reads a ``.schem``, ``.litematic`` or vanilla ``.nbt`` structure file
+    as a ``Template`` whose box is the file's size with its corner at
+    ``(0, 0, 0)``. ``anchor`` picks the point that lands on the paste position
+    (default that corner).
+    """
+
+def from_model(
+    path: Union[str, PathLike[str]],
+    *,
+    size: Optional[int] = None,
+    height: Optional[int] = None,
+    scale: Optional[float] = None,
+    up: Optional[str] = None,
+    palette: str = "all",
+    solid: bool = False,
+    block: Optional[str] = None,
+    interior: Optional[str] = None,
+    exclude: Optional[Sequence[str]] = None,
+    anchor: Optional[Coord] = None,
+) -> Template:
+    """Converts a 3D model (``.obj``, ``.glb``, ``.gltf``, ``.stl``) into a
+    ``Template``, picking blocks by color.
+
+    Give at most one of ``size`` (longest side in blocks), ``height`` or
+    ``scale`` (blocks per model unit); the default is ``size=64``.
+    ``palette`` is ``"all"``, ``"survival"``, ``"wool"``, ``"concrete"``,
+    ``"terracotta"`` or the path of a block list. ``solid=True`` fills the
+    inside, ``block`` forces one block everywhere and ``exclude`` removes
+    blocks from the palette. ``up`` is ``"y"`` or ``"z"`` (STL defaults to z).
+
+    >>> statue = from_model("statue.glb", height=40)
+    >>> w.paste(statue, (100, 0, 100))
+    """
+
+def template(path: Union[str, PathLike[str]], *, anchor: Optional[Coord] = None, cache: bool = True, **params: object) -> Template:
+    """A ``Template`` made by running the script at ``path``.
+
+    The script builds in a ``World`` called ``w`` (or ``world``), or defines
+    ``template`` (a ``Template``), or a function ``build(**params)`` that
+    returns a ``World`` or a ``Template``. Keyword arguments reach the script
+    as the dict ``params`` and as ``build``'s arguments; ``anchor = (x, y, z)``
+    in the script sets the anchor. Results are cached by file, modification
+    time and ``params``, so pasting 100 towers runs the script once.
+    """
 
 def find_blocks(query: str, limit: int = 40) -> List[str]:
     """Block names containing ``query``, best matches first.
