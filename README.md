@@ -1,0 +1,148 @@
+# cantera
+
+Turn any 3D model you downloaded (Sketchfab, Thingiverse, …) into a Minecraft
+Java build you can paste with WorldEdit or build with Litematica.
+
+```sh
+cantera convert house.glb -o house.litematic --height 120
+```
+
+cantera reads **glTF/GLB**, **OBJ** (with `.mtl` and textures) and **STL**, scales
+the model to the size you ask for, picks the Minecraft block whose color is
+closest to each part of the surface, and writes a **`.schem`** (Sponge v2) or
+**`.litematic`** file for Minecraft Java 1.20 and newer.
+
+## Install
+
+You need a recent [Rust toolchain](https://rustup.rs/). From a checkout of this
+repository:
+
+```sh
+cargo install --path crates/cantera-cli
+```
+
+This puts a `cantera` binary on your `PATH`. (Prebuilt binaries are planned.)
+
+## Quick start
+
+```sh
+# A house, 120 blocks tall, as a Litematica file
+cantera convert casa.glb -o casa.litematic --height 120
+
+# A statue, 200 blocks on its longest side, filled in, concrete only
+cantera convert estatua.stl -o estatua.schem --size 200 --fill solid --palette concrete
+
+# See the built-in palettes and what is in one
+cantera palettes
+cantera palette show survival
+
+# Use your own colors (see "Regenerating the color table")
+cantera convert x.obj -o x.schem --colors my-colors.json
+```
+
+When it finishes, cantera prints the size and a material list, with stacks of 64
+so you know what to gather for a survival build:
+
+```
+✔ house.litematic — 87x120x64, 41203 blocks
+  Materials: white_concrete 12840 (200 stacks + 40)
+             oak_planks     8211 (128 stacks + 19)
+```
+
+cantera never overwrites an existing output file unless you pass `--force`.
+
+## `convert` options
+
+| Option | What it does | Default |
+|---|---|---|
+| `-o <file>` | Output file; `.schem` or `.litematic` picks the format | required |
+| `--size N` | Length of the longest side, in blocks | `--size 64` |
+| `--height N` | Height of the model, in blocks | |
+| `--scale F` | Blocks per model unit | |
+| `--up y\|z` | Which model axis points up | `y` (STL: `z`) |
+| `--fill hollow\|solid` | Only the outer shell, or fill the inside too | `hollow` |
+| `--interior <block>` | Block for the inside with `--fill solid` | most used surface block |
+| `--palette <preset\|file.txt>` | Which blocks may be used | `all` |
+| `--block <id>` | Use one single block everywhere, ignoring color | |
+| `--mc-version 1.21.4` | Target Minecraft version | newest known |
+| `--colors <file.json>` | Use another color table | the bundled one |
+| `--force` | Overwrite the output file if it exists | off |
+
+`--size`, `--height` and `--scale` are mutually exclusive.
+
+`--fill solid` needs a closed model. If the mesh has holes, cantera warns and
+exports the shell only. `--interior` has no effect without `--fill solid`.
+
+### Palettes
+
+Built-in presets: `all` (every block in the color table), `survival` (`all`
+without blocks you cannot get in survival, such as bedrock), `wool`, `concrete`
+and `terracotta`. Blocks that do not exist in the target `--mc-version` are
+skipped.
+
+A custom palette is a plain text file with one block id per line. Lines that
+start with `#` are comments, and `minecraft:` is optional:
+
+```
+# my_palette.txt
+stone
+minecraft:oak_planks
+white_concrete
+```
+
+```sh
+cantera convert tower.obj -o tower.schem --palette my_palette.txt
+```
+
+Unknown ids are reported and ignored.
+
+## Using the result
+
+- **WorldEdit** (`.schem`): copy the file into `config/worldedit/schematics/`,
+  then in game `//schem load house` and `//paste`.
+- **Litematica** (`.litematic`): copy the file into `schematics/` in your
+  Minecraft folder, open the Litematica load menu (default `M`, then *Load
+  Schematics*) and place it.
+
+## Regenerating the color table
+
+The colors cantera knows (`data/blocks.json`) were measured from the textures of
+the Minecraft client. Only block ids and numbers are stored; no Mojang files are
+included in this repository. To rebuild the table, or to include a resource pack,
+point cantera at your own game files:
+
+```sh
+cantera colors build \
+  --jar ~/.minecraft/versions/1.21.4/1.21.4.jar \
+  --resource-pack mypack.zip \
+  -o my-colors.json
+```
+
+Repeat `--jar` to cover several versions: every block records the oldest version
+that has it, so `--mc-version` can filter correctly. Later `--resource-pack`s
+override earlier ones, and all override the jar. Only full opaque cubes are
+kept; glass, leaves, stairs, gravity blocks and similar are left out.
+
+## Limitations
+
+- Java Edition 1.20 and newer only. Blocks are placed with their default state
+  (no stairs, slabs or rotated logs yet).
+- No dithering.
+- Very large builds are refused above 2^28 blocks; lower `--size`. Models taller
+  than 384 blocks convert with a warning.
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The library (`cantera-core`) has no terminal output and can be reused by other
+front ends; the `cantera` binary lives in `cantera-cli`.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
