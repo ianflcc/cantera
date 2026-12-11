@@ -3,9 +3,11 @@
 
 use crate::jobs::{Debouncer, Event, Job, Output, Worker};
 use crate::state::{error_message, materials_text, search_blocks, Applied, Project};
+use crate::tools::{apply_tool, Tool, ToolAction};
 use crate::view::atlas::{block_keys, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
 use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, Quad};
+use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use cantera_core::{
     format_count, version, BlockFaces, FillMode, GridParams, ModelParams, PaletteSource, SizeSpec,
@@ -13,7 +15,7 @@ use cantera_core::{
 };
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
-use glam::{UVec3, Vec2};
+use glam::{Mat4, UVec3, Vec2, Vec3};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -66,6 +68,10 @@ pub struct CanteraApp {
     show_warnings: bool,
     highlight: u32,
     selected: Option<String>,
+    tool: Tool,
+    active: Option<String>,
+    picking_active: bool,
+    active_query: String,
     replace_from: Option<String>,
     replace_query: String,
     jars: Vec<PathBuf>,
@@ -132,6 +138,10 @@ impl CanteraApp {
             show_warnings: false,
             highlight: NO_HIGHLIGHT,
             selected: None,
+            tool: Tool::Orbit,
+            active: None,
+            picking_active: false,
+            active_query: String::new(),
             replace_from: None,
             replace_query: String::new(),
             jars: Vec::new(),
@@ -699,6 +709,7 @@ impl CanteraApp {
     }
 
     fn select_material(&mut self, id: String) {
+        self.active = Some(id.clone());
         self.selected = Some(id);
     }
 
@@ -840,7 +851,34 @@ impl CanteraApp {
         }
     }
 
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (i, (tool, label)) in Tool::ALL.iter().enumerate() {
+                let hint = if i == 0 {
+                    "Esc".to_string()
+                } else {
+                    i.to_string()
+                };
+                ui.selectable_value(&mut self.tool, *tool, *label)
+                    .on_hover_text(format!("Shortcut: {hint}"));
+            }
+            ui.separator();
+            let active = self.active.as_deref().map_or("none", short_id);
+            if ui
+                .button(format!("Block: {active}"))
+                .on_hover_text("Block used by Place and Paint")
+                .clicked()
+            {
+                self.picking_active = true;
+                self.active_query.clear();
+            }
+        });
+    }
+
     fn viewport(&mut self, ui: &mut egui::Ui) {
+        if self.project.edited.is_some() {
+            self.toolbar(ui);
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if self.project.edited.is_none() {
             ui.painter().text(
@@ -869,13 +907,83 @@ impl CanteraApp {
             }
         }
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+        let view_proj = self.camera.view_proj(aspect);
+
+        let hover = response.hover_pos().and_then(|pos| {
+            let ndc = Vec2::new(
+                (pos.x - rect.min.x) / rect.width() * 2.0 - 1.0,
+                1.0 - (pos.y - rect.min.y) / rect.height() * 2.0,
+            );
+            let (origin, dir) = self.camera.ray(ndc, aspect);
+            pick(self.project.edited.as_ref()?, origin, dir)
+        });
+        if response.clicked() && self.tool != Tool::Orbit {
+            if let Some(hit) = hover {
+                self.use_tool(hit);
+            }
+        }
+
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             SceneCallback {
-                view_proj: self.camera.view_proj(aspect),
+                view_proj,
                 highlight: self.highlight,
             },
         ));
+        if let Some(hit) = hover.filter(|_| self.tool != Tool::Orbit) {
+            paint_cell_outline(ui.painter(), rect, view_proj, hit.cell);
+        }
+    }
+
+    fn use_tool(&mut self, hit: Hit) {
+        let Some(grid) = self.project.edited.as_mut() else {
+            return;
+        };
+        let active = self.active.as_deref().map_or(0, |id| grid.intern(id));
+        match apply_tool(self.tool, hit, active, grid) {
+            ToolAction::Nothing => {}
+            ToolAction::Edit(e) => {
+                let cells = self.project.edit(e);
+                self.remesh_cells(&cells);
+            }
+            ToolAction::SetActive(r) => {
+                if r != 0 {
+                    self.active = Some(grid.names()[r as usize].clone());
+                }
+            }
+        }
+    }
+
+    fn active_picker(&mut self, ctx: &egui::Context) {
+        if !self.picking_active {
+            return;
+        }
+        let Some(table) = self.project.table.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut chosen = None;
+        egui::Window::new("Choose a block")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.text_edit_singleline(&mut self.active_query)
+                    .request_focus();
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for id in search_blocks(&table, &self.active_query) {
+                            if ui.selectable_label(false, short_id(id)).clicked() {
+                                chosen = Some(id.to_string());
+                            }
+                        }
+                    });
+            });
+        if let Some(id) = chosen {
+            self.active = Some(id);
+            open = false;
+        }
+        self.picking_active = open;
     }
 
     fn warnings_window(&mut self, ctx: &egui::Context) {
@@ -943,6 +1051,18 @@ impl CanteraApp {
         if ctx.input(|i| i.key_pressed(egui::Key::F)) {
             self.frame();
         }
+        let keys = [
+            (egui::Key::Escape, Tool::Orbit),
+            (egui::Key::Num1, Tool::Place),
+            (egui::Key::Num2, Tool::Remove),
+            (egui::Key::Num3, Tool::Paint),
+            (egui::Key::Num4, Tool::Eyedropper),
+        ];
+        for (key, tool) in keys {
+            if ctx.input(|i| i.key_pressed(key)) {
+                self.tool = tool;
+            }
+        }
         let undo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
         let redo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
         let redo_shift = egui::KeyboardShortcut::new(
@@ -984,6 +1104,36 @@ impl eframe::App for CanteraApp {
 
         self.warnings_window(&ctx);
         self.replace_window(&ctx);
+        self.active_picker(&ctx);
         self.confirm_modal(&ctx);
+    }
+}
+
+/// Draws the 12 edges of a cell's cube over the viewport.
+fn paint_cell_outline(painter: &egui::Painter, rect: Rect, view_proj: Mat4, cell: UVec3) {
+    let to_screen = |p: Vec3| {
+        let clip = view_proj * p.extend(1.0);
+        (clip.w > 0.0).then(|| {
+            let ndc = clip.truncate() / clip.w;
+            egui::pos2(
+                rect.min.x + (ndc.x + 1.0) / 2.0 * rect.width(),
+                rect.min.y + (1.0 - ndc.y) / 2.0 * rect.height(),
+            )
+        })
+    };
+    let base = cell.as_vec3();
+    let corner =
+        |i: u32| base + Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32);
+    let stroke = egui::Stroke::new(2.0, Color32::from_rgb(255, 220, 40));
+    for a in 0..8u32 {
+        for bit in [1u32, 2, 4] {
+            let b = a | bit;
+            if b == a {
+                continue;
+            }
+            if let (Some(p), Some(q)) = (to_screen(corner(a)), to_screen(corner(b))) {
+                painter.line_segment([p, q], stroke);
+            }
+        }
     }
 }

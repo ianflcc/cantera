@@ -6,4 +6,5 @@ pub mod jobs;
 pub mod state;
 #[cfg(test)]
 mod test_support;
+pub mod tools;
 pub mod view;
