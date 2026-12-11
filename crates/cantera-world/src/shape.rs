@@ -106,7 +106,9 @@ impl Shape for Ellipsoid {
     }
 
     fn contains(&self, p: IVec3) -> bool {
-        ((center(p) - self.center) / self.radii).length_squared() <= 1.0
+        // A little slack, so a block exactly on the surface (a 9-12-8-17
+        // quadruple on a radius-17 sphere) is not lost to rounding.
+        ((center(p) - self.center) / self.radii).length_squared() <= 1.0 + 1e-9
     }
 
     fn coverage(&self, b: &IBox) -> Coverage {

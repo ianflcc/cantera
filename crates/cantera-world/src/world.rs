@@ -118,6 +118,11 @@ impl World {
         self.counts().iter().map(|(_, n)| n).sum()
     }
 
+    /// Number of 16³ sections that exist (the ones never touched do not).
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+
     /// Approximate heap use of the world, in bytes.
     pub fn memory_bytes(&self) -> usize {
         // A hash map slot plus its control byte.
