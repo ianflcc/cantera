@@ -83,6 +83,8 @@ pub struct CanteraApp {
     show_settings: bool,
     settings_error: Option<String>,
     building_colors: bool,
+    asking_to_quit: bool,
+    quit_confirmed: bool,
     size_mode: SizeMode,
     size_value: u32,
     scale_value: f32,
@@ -163,6 +165,8 @@ impl CanteraApp {
             show_settings: false,
             settings_error: None,
             building_colors: false,
+            asking_to_quit: false,
+            quit_confirmed: false,
             size_mode: SizeMode::Size,
             size_value: 64,
             scale_value: 1.0,
@@ -642,7 +646,7 @@ impl CanteraApp {
                 }
                 let can_export = self.project.edited.is_some();
                 if ui
-                    .add_enabled(can_export, egui::Button::new("Export…"))
+                    .add_enabled(can_export, egui::Button::new("Export… (Ctrl+E)"))
                     .clicked()
                 {
                     self.export_dialog();
@@ -1268,6 +1272,40 @@ impl CanteraApp {
         self.show_warnings = open;
     }
 
+    /// Asks before closing the window while edits are not exported.
+    fn guard_close(&mut self, ctx: &egui::Context) {
+        let requested = ctx.input(|i| i.viewport().close_requested());
+        if requested && self.project.unsaved && !self.quit_confirmed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.asking_to_quit = true;
+        }
+        if !self.asking_to_quit {
+            return;
+        }
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("confirm-quit")).show(ctx, |ui| {
+            ui.heading("Quit cantera?");
+            ui.label("You have edits that were not exported. Quit anyway?");
+            ui.horizontal(|ui| {
+                if ui.button("Quit").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        match choice {
+            Some(true) => {
+                self.asking_to_quit = false;
+                self.quit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(false) => self.asking_to_quit = false,
+            None => {}
+        }
+    }
+
     fn confirm_modal(&mut self, ctx: &egui::Context) {
         let Some(confirm) = &self.confirm else {
             return;
@@ -1309,6 +1347,14 @@ impl CanteraApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        let open = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+        let export = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::E);
+        if ctx.input_mut(|i| i.consume_shortcut(&open)) {
+            self.pick_model();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&export)) && self.project.edited.is_some() {
+            self.export_dialog();
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1376,6 +1422,7 @@ impl eframe::App for CanteraApp {
         self.settings_window(&ctx);
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
+        self.guard_close(&ctx);
     }
 }
 

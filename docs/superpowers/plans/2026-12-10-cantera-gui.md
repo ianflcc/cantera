@@ -76,13 +76,13 @@ crates/cantera-gui/
 **Interfaces:**
 - Produces: binary `cantera-gui`; `main.rs` calls `eframe::run_native("cantera", NativeOptions { renderer: eframe::Renderer::Wgpu, depth_buffer: 24, viewport: ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_drag_and_drop(true), .. }, ...)` with a placeholder `App` that shows `"cantera"` in a `CentralPanel`.
 
-- [ ] **Step 1:** Create the crate (`[[bin]] name = "cantera-gui"`, deps from the header; `cantera-core = { path = "../cantera-core" }`). Run (Bash, PATH per memory: `~/.cargo/bin` and `/c/msys64/ucrt64/bin`): `cargo build -p cantera-gui`. Expected: builds.
-- [ ] **Step 2:** Run `cargo run -p cantera-gui`. Expected: a 1280×800 window titled "cantera" shows the placeholder text; closing it exits with code 0.
-- [ ] **Step 3: If Step 1 or 2 fails on GNU**, stop and ask Ian (spec risk 1): either install MSVC Build Tools (UAC) or build the GUI only with MSVC. Record the outcome as a decision.
-- [ ] **Step 4:** In `ci.yml`, before the Clippy step add, for `ubuntu-latest` only: `sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libssl-dev`.
-- [ ] **Step 5:** Run `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. Expected: all green.
-- [ ] **Step 6:** Append G19 to the spec's decision log: eframe/egui_wgpu/rfd versions pinned and "GNU toolchain builds and runs the GUI" (or the Step 3 outcome). Change spec status line to "plan escrito; en implementación".
-- [ ] **Step 7: Commit** `feat(gui): add cantera-gui crate with an empty window`
+- [x] **Step 1:** Create the crate (`[[bin]] name = "cantera-gui"`, deps from the header; `cantera-core = { path = "../cantera-core" }`). Run (Bash, PATH per memory: `~/.cargo/bin` and `/c/msys64/ucrt64/bin`): `cargo build -p cantera-gui`. Expected: builds.
+- [x] **Step 2:** Run `cargo run -p cantera-gui`. Expected: a 1280×800 window titled "cantera" shows the placeholder text; closing it exits with code 0.
+- [x] **Step 3: If Step 1 or 2 fails on GNU**, stop and ask Ian (spec risk 1): either install MSVC Build Tools (UAC) or build the GUI only with MSVC. Record the outcome as a decision.
+- [x] **Step 4:** In `ci.yml`, before the Clippy step add, for `ubuntu-latest` only: `sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libssl-dev`.
+- [x] **Step 5:** Run `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. Expected: all green.
+- [x] **Step 6:** Append G19 to the spec's decision log: eframe/egui_wgpu/rfd versions pinned and "GNU toolchain builds and runs the GUI" (or the Step 3 outcome). Change spec status line to "plan escrito; en implementación".
+- [x] **Step 7: Commit** `feat(gui): add cantera-gui crate with an empty window`
 
 ---
 
@@ -102,7 +102,7 @@ crates/cantera-gui/
   - `impl std::fmt::Display for Warning` (the exact strings now in the CLI's `describe`)
   - `pub fn format_count(n: u64) -> String` in `report.rs`, re-exported from `lib.rs`
 
-- [ ] **Step 1: Write failing tests** in `sample.rs` and `grid.rs`:
+- [x] **Step 1: Write failing tests** in `sample.rs` and `grid.rs`:
 
 ```rust
 struct CancelNow(AtomicUsize);
@@ -125,10 +125,10 @@ impl Report for CancelNow {
 
 Move the two `format_count` tests from `cantera-cli/src/summary.rs` into `report.rs` unchanged, and add `warning_text_is_unchanged`: `Warning::InteriorIgnored.to_string() == "--interior has no effect without --fill solid"` and `Warning::ExceedsWorldHeight { height: 400 }.to_string() == "the model is 400 blocks tall, above Minecraft's build height of 384"`.
 
-- [ ] **Step 2:** `cargo test -p cantera-core` → FAIL (missing items).
-- [ ] **Step 3: Implement.** `sample_surface_with` uses rayon `try_fold`/`try_reduce`, checking `report.is_cancelled()` every 4096 triangles (`t % 4096 == 0`). `build_grid` checks at the existing `done % 65_536 == 0` point and once before and after `interior_cells`. CLI: `describe(&w)` → `w.to_string()`; `summary.rs` imports `cantera_core::format_count`.
-- [ ] **Step 4:** `cargo test --workspace` → all PASS (CLI tests prove the text is unchanged).
-- [ ] **Step 5: Commit** `feat(core): cancellable sampling and matching; share warning text`
+- [x] **Step 2:** `cargo test -p cantera-core` → FAIL (missing items).
+- [x] **Step 3: Implement.** `sample_surface_with` uses rayon `try_fold`/`try_reduce`, checking `report.is_cancelled()` every 4096 triangles (`t % 4096 == 0`). `build_grid` checks at the existing `done % 65_536 == 0` point and once before and after `interior_cells`. CLI: `describe(&w)` → `w.to_string()`; `summary.rs` imports `cantera_core::format_count`.
+- [x] **Step 4:** `cargo test --workspace` → all PASS (CLI tests prove the text is unchanged).
+- [x] **Step 5: Commit** `feat(core): cancellable sampling and matching; share warning text`
 
 ### Task 3: Staged `Pipeline`; `convert()` rebuilt on it
 
@@ -171,7 +171,7 @@ pub fn write_file(grid: &BlockGrid, mc: &McVersion, path: &Path) -> Result<()>; 
 - `resolve` drops `exclude` ids from the built palette; an empty result → `EmptyPalette`.
 - `sample`: on a cache miss clones the mesh, `normalize`, `check_size`, pushes `ExceedsWorldHeight` into `Sampled.warnings` **and** emits it, emits `Stage::Sample` 0/1 and 1/1. On a hit returns the same `Arc` and emits nothing.
 
-- [ ] **Step 1: Write failing tests** in `pipeline.rs` (fixture: `write_cube_obj` via `#[path = "../tests/common/mod.rs"] mod common;` the way existing unit tests share it, plus the wool table from `tests/pipeline.rs` copied as a helper):
+- [x] **Step 1: Write failing tests** in `pipeline.rs` (fixture: `write_cube_obj` via `#[path = "../tests/common/mod.rs"] mod common;` the way existing unit tests share it, plus the wool table from `tests/pipeline.rs` copied as a helper):
 
 ```rust
 #[test] fn same_model_params_reuse_the_cache() {
@@ -190,10 +190,10 @@ pub fn write_file(grid: &BlockGrid, mc: &McVersion, path: &Path) -> Result<()>; 
 #[test] fn grid_params_roundtrip_json() { /* serde_json to_string/from_str == original */ }
 ```
 
-- [ ] **Step 2:** `cargo test -p cantera-core pipeline` → FAIL.
-- [ ] **Step 3: Implement** `pipeline.rs` and `write_file`; rewrite `convert()` as: `OutputFormat::from_path` → `GridParams::resolve` (validates version/table/palette before loading, as today) → `Pipeline::open` → `sample` → `match_grid` → `Stage::Export` 0/1 → `write_file` → 1/1 → `ConvertSummary`.
-- [ ] **Step 4:** `cargo test --workspace` → all PASS, including the untouched integration and CLI tests (G6).
-- [ ] **Step 5: Commit** `feat(core): staged cached pipeline; convert built on it`
+- [x] **Step 2:** `cargo test -p cantera-core pipeline` → FAIL.
+- [x] **Step 3: Implement** `pipeline.rs` and `write_file`; rewrite `convert()` as: `OutputFormat::from_path` → `GridParams::resolve` (validates version/table/palette before loading, as today) → `Pipeline::open` → `sample` → `match_grid` → `Stage::Export` 0/1 → `write_file` → 1/1 → `ConvertSummary`.
+- [x] **Step 4:** `cargo test --workspace` → all PASS, including the untouched integration and CLI tests (G6).
+- [x] **Step 5: Commit** `feat(core): staged cached pipeline; convert built on it`
 
 ### Task 4: Shared asset resolver and `TextureLibrary`
 
@@ -218,7 +218,7 @@ impl TextureLibrary {
 
   - `colorgen::block_color` now = `face_textures` + `mean_linear` per path (cache unchanged). Output identical.
 
-- [ ] **Step 1: Write failing tests** in `textures.rs`. Move colorgen's `png`/`solid`/`Zip` test helpers into `#[cfg(test)] pub(crate) mod test_jar` inside `assets.rs` so both modules use **the same fixtures**; add `Zip::cube_bottom_top(name, top, bottom, side)`.
+- [x] **Step 1: Write failing tests** in `textures.rs`. Move colorgen's `png`/`solid`/`Zip` test helpers into `#[cfg(test)] pub(crate) mod test_jar` inside `assets.rs` so both modules use **the same fixtures**; add `Zip::cube_bottom_top(name, top, bottom, side)`.
 
 ```rust
 #[test] fn cube_all_has_six_equal_faces()        // stone: 6 faces, same Arc key, pixel == [100,100,100,255]
@@ -232,10 +232,10 @@ impl TextureLibrary {
 #[test] fn no_jars_is_an_error()                  // open(&[], &[]) → Err(ColorTable)
 ```
 
-- [ ] **Step 2:** `cargo test -p cantera-core textures` → FAIL.
-- [ ] **Step 3: Implement** the move and `TextureLibrary`. First frame = top `width × width` rows, same as `mean_linear`.
-- [ ] **Step 4:** `cargo test -p cantera-core` → all PASS, including every existing `colorgen` test unchanged in its assertions.
-- [ ] **Step 5: Commit** `feat(core): texture library sharing the colors-build resolver`
+- [x] **Step 2:** `cargo test -p cantera-core textures` → FAIL.
+- [x] **Step 3: Implement** the move and `TextureLibrary`. First frame = top `width × width` rows, same as `mean_linear`.
+- [x] **Step 4:** `cargo test -p cantera-core` → all PASS, including every existing `colorgen` test unchanged in its assertions.
+- [x] **Step 5: Commit** `feat(core): texture library sharing the colors-build resolver`
 
 ### Task 5: Edit layer (`edit.rs`)
 
@@ -285,7 +285,7 @@ impl EditStack {
 
   Edit size for the limit: `changes.len() * size_of::<CellChange>()` plus `from`/`to` lengths.
 
-- [ ] **Step 1: Write failing tests** (base = `export::test_support::sample_grid()` and a 3×3×3 all-stone grid):
+- [x] **Step 1: Write failing tests** (base = `export::test_support::sample_grid()` and a 3×3×3 all-stone grid):
 
 ```rust
 #[test] fn place_remove_paint_change_cells()
@@ -300,10 +300,10 @@ impl EditStack {
 #[test] fn noop_and_out_of_bounds_cells_are_skipped()
 ```
 
-- [ ] **Step 2:** `cargo test -p cantera-core edit` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4:** `cargo test -p cantera-core` → PASS.
-- [ ] **Step 5: Commit** `feat(core): edit layer with undo/redo over an immutable base grid`
+- [x] **Step 2:** `cargo test -p cantera-core edit` → FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4:** `cargo test -p cantera-core` → PASS.
+- [x] **Step 5: Commit** `feat(core): edit layer with undo/redo over an immutable base grid`
 
 ---
 
@@ -327,7 +327,7 @@ pub fn mesh_all(v: &(impl Voxels + Sync)) -> HashMap<UVec3, Vec<Quad>>; // rayon
 pub fn dirty_chunks(size: UVec3, cells: impl IntoIterator<Item = UVec3>) -> BTreeSet<UVec3>; // + neighbor chunk when the cell is on a chunk boundary
 ```
 
-- [ ] **Step 1: Write failing tests** with a `struct Dense { size, cells: Vec<u32> }` test `Voxels`:
+- [x] **Step 1: Write failing tests** with a `struct Dense { size, cells: Vec<u32> }` test `Voxels`:
 
 ```rust
 #[test] fn solid_cube_has_only_outer_faces()   // 10³ all 1 → total quads == 6 * 100
@@ -337,9 +337,9 @@ pub fn dirty_chunks(size: UVec3, cells: impl IntoIterator<Item = UVec3>) -> BTre
 #[test] fn edit_marks_only_touched_chunks()    // size 48³: cell (20,20,20) → {(1,1,1)}; cell (16,5,31) → {(1,0,1),(0,0,1),(1,0,2)}
 ```
 
-- [ ] **Step 2:** `cargo test -p cantera-gui mesher` → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4:** → PASS. **Step 5: Commit** `feat(gui): chunked visible-face mesher`
+- [x] **Step 2:** `cargo test -p cantera-gui mesher` → FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4:** → PASS. **Step 5: Commit** `feat(gui): chunked visible-face mesher`
 
 ### Task 7: Texture atlas
 
@@ -364,7 +364,7 @@ pub fn flat_tile(rgb: [u8; 3]) -> (String, Texture);       // 16×16 solid, key 
 
   Slot layout: `(tile + 2)` px cells in a square grid of `ceil(sqrt(n))` columns, power-of-two side; the 1 px border repeats the edge pixels; UVs point at the inner tile; alpha forced to 255.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
 
 ```rust
 #[test] fn identical_keys_share_one_slot()     // 3 tiles, two with key "a" → 2 slots; uv("a") same for both
@@ -374,8 +374,8 @@ pub fn flat_tile(rgb: [u8; 3]) -> (String, Texture);       // 16×16 solid, key 
 #[test] fn missing_faces_use_table_color()     // block_keys(id, None, table) == ["#a02722"; 6] for red_wool
 ```
 
-- [ ] **Step 2–4:** FAIL → implement → PASS (`cargo test -p cantera-gui atlas`).
-- [ ] **Step 5: Commit** `feat(gui): texture atlas with bleed padding and flat-color fallback`
+- [x] **Step 2–4:** FAIL → implement → PASS (`cargo test -p cantera-gui atlas`).
+- [x] **Step 5: Commit** `feat(gui): texture atlas with bleed padding and flat-color fallback`
 
 ### Task 8: Orbit camera
 
@@ -397,9 +397,9 @@ impl OrbitCamera {
 }
 ```
 
-- [ ] **Step 1: Write failing tests:** `framing_centers_the_model` (target == (5,10,15) for size (10,20,30); every corner projects inside NDC ±1), `center_ray_hits_target` (ray(Vec2::ZERO) passes within 1e-3 of target), `pitch_is_clamped` (orbit by huge y → |pitch| ≤ 89°), `zoom_is_clamped`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5: Commit** `feat(gui): orbit camera`
+- [x] **Step 1: Write failing tests:** `framing_centers_the_model` (target == (5,10,15) for size (10,20,30); every corner projects inside NDC ±1), `center_ray_hits_target` (ray(Vec2::ZERO) passes within 1e-3 of target), `pitch_is_clamped` (orbit by huge y → |pitch| ≤ 89°), `zoom_is_clamped`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5: Commit** `feat(gui): orbit camera`
 
 ### Task 9: Background jobs
 
@@ -442,7 +442,7 @@ impl<T> Debouncer<T> {
 
   Lanes: `Convert` and `Textures`/`BuildColors` have independent generation counters (a texture load does not cancel a conversion). The worker thread keeps one `Pipeline` (re-opened only when `path` changes) and one `TextureLibrary` (re-opened when jars/packs change). `Report` impl: forwards progress as events, collects warnings, `is_cancelled = latest[lane] != gen`.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
 
 ```rust
 #[test] fn convert_job_produces_a_grid()           // cube STL, wool table → Done Ok(Converted) with base.size == (16,16,16) for Size(16)
@@ -452,8 +452,8 @@ impl<T> Debouncer<T> {
 #[test] fn debounce_groups_changes()               // push at t0, t0+100ms, poll at t0+250ms → None, poll at t0+300ms → Some(last value), then None
 ```
 
-- [ ] **Step 2–4:** FAIL → implement → PASS (`cargo test -p cantera-gui jobs`).
-- [ ] **Step 5: Commit** `feat(gui): background worker with generations, cancellation and debounce`
+- [x] **Step 2–4:** FAIL → implement → PASS (`cargo test -p cantera-gui jobs`).
+- [x] **Step 5: Commit** `feat(gui): background worker with generations, cancellation and debounce`
 
 ### Task 10: Project state
 
@@ -488,7 +488,7 @@ pub fn materials_text(counts: &[(String, u64)]) -> String;  // one "id count" li
 
   After `Rebased`, every overlay block id not in the resolved palette (and not air) adds a notice `"edited block {id} is not in the current palette; kept as is"`.
 
-- [ ] **Step 1: Write failing tests** (build `Converted` by hand from small `BlockGrid`s):
+- [x] **Step 1: Write failing tests** (build `Converted` by hand from small `BlockGrid`s):
 
 ```rust
 #[test] fn palette_change_keeps_edits()
@@ -501,8 +501,8 @@ pub fn materials_text(counts: &[(String, u64)]) -> String;  // one "id count" li
 #[test] fn edited_block_outside_palette_gets_notice()
 ```
 
-- [ ] **Step 2–4:** FAIL → implement → PASS. Add `fastnbt`, `flate2`, `serde` to dev-deps if needed for the re-read.
-- [ ] **Step 5: Commit** `feat(gui): project state with edit rebase rules and export`
+- [x] **Step 2–4:** FAIL → implement → PASS. Add `fastnbt`, `flate2`, `serde` to dev-deps if needed for the re-read.
+- [x] **Step 5: Commit** `feat(gui): project state with edit rebase rules and export`
 
 ### Task 11: wgpu renderer
 
@@ -530,9 +530,9 @@ impl egui_wgpu::CallbackTrait for SceneCallback { /* prepare: write uniforms; pa
 
   WGSL: nearest sampler, depth test `Less` with the format eframe uses for `depth_buffer: 24`, back-face culling, fragment = `texel.rgb * shade`, highlighted block (`block == highlight`) mixed 50 % with yellow. Chunk uploads stop once `face_count` reaches `12_000_000` (G14); `set_chunk` returns `false` then.
 
-- [ ] **Step 1: Write failing test** `quad_vertices_face_outward`: for each face, `(v1-v0).cross(v2-v0)` points along the face normal and the 4 positions lie on the correct cube side; shade values as listed.
-- [ ] **Step 2–4:** FAIL → implement → PASS. Renderer itself is checked manually in Task 12.
-- [ ] **Step 5: Commit** `feat(gui): wgpu chunk renderer`
+- [x] **Step 1: Write failing test** `quad_vertices_face_outward`: for each face, `(v1-v0).cross(v2-v0)` points along the face normal and the 4 positions lie on the correct cube side; shade values as listed.
+- [x] **Step 2–4:** FAIL → implement → PASS. Renderer itself is checked manually in Task 12.
+- [x] **Step 5: Commit** `feat(gui): wgpu chunk renderer`
 
 ### Task 12: App shell — open, conversion panel, viewport, materials (read-only), status bar, export
 
@@ -551,9 +551,9 @@ impl egui_wgpu::CallbackTrait for SceneCallback { /* prepare: write uniforms; pa
   - Bottom bar: `W×H×L · N blocks`, progress bar from the last `Event::Progress`, `⚠ N warnings` (click → popup listing `Warning` `Display` texts and `notices`), error strip from `error_message` (non-modal, dismissible), Export… button.
   - On startup submit `Job::Textures` when settings have jars (Task 16 fills settings; until then, none → flat colors).
 
-- [ ] **Step 1:** `cargo clippy -p cantera-gui --all-targets -- -D warnings` and `cargo test --workspace` → PASS.
-- [ ] **Step 2: Manual check** (`cargo run -p cantera-gui --release`): open `local/demo` model (or a generated cube OBJ) → preview within seconds in flat colors; drag Size slider → window stays responsive, preview updates ~200 ms after release; change Palette to `wool` → instant job; force block `minecraft:nope` → red strip, previous preview stays; Export… `.schem` and `.litematic` → both load in WorldEdit/Litematica (or at least re-convert with the CLI and compare sizes).
-- [ ] **Step 3: Commit** `feat(gui): viewer with conversion panel, materials, status bar and export`
+- [x] **Step 1:** `cargo clippy -p cantera-gui --all-targets -- -D warnings` and `cargo test --workspace` → PASS.
+- [x] **Step 2: Manual check** (`cargo run -p cantera-gui --release`): open `local/demo` model (or a generated cube OBJ) → preview within seconds in flat colors; drag Size slider → window stays responsive, preview updates ~200 ms after release; change Palette to `wool` → instant job; force block `minecraft:nope` → red strip, previous preview stays; Export… `.schem` and `.litematic` → both load in WorldEdit/Litematica (or at least re-convert with the CLI and compare sizes).
+- [x] **Step 3: Commit** `feat(gui): viewer with conversion panel, materials, status bar and export`
 
 ---
 
@@ -575,10 +575,10 @@ impl Project {
 pub fn search_blocks<'a>(table: &'a BlockTable, query: &str) -> Vec<&'a str>; // case-insensitive substring on id without namespace, table order, max 50
 ```
 
-- [ ] **Step 1: Write failing tests:** `replace_is_one_undoable_edit` (stone→dirt on 3³ stone: counts dirt 27; undo → stone 27; `history.len()==1`), `replace_with_same_block_is_noop`, `exclude_updates_grid_params_once` (second exclude of the same id → false), `search_blocks_matches_substring` (`"wool"` in the wool table → 16, `"RED"` → `red_wool` first).
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** UI: per-row buttons **Replace…** (popup with `search_blocks` box), **Exclude**, **Highlight** (toggles `SceneCallback.highlight` to that block's ref), header **Copy list** (`ctx.copy_text(materials_text(..))`), "Excluded: N · Restore" line when `exclude` non-empty. Manual check: replace then `Ctrl+Z` returns the previous blocks; exclude red wool reconverts without red.
-- [ ] **Step 6: Commit** `feat(gui): material replace, exclude, highlight and copy list`
+- [x] **Step 1: Write failing tests:** `replace_is_one_undoable_edit` (stone→dirt on 3³ stone: counts dirt 27; undo → stone 27; `history.len()==1`), `replace_with_same_block_is_noop`, `exclude_updates_grid_params_once` (second exclude of the same id → false), `search_blocks_matches_substring` (`"wool"` in the wool table → 16, `"RED"` → `red_wool` first).
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** UI: per-row buttons **Replace…** (popup with `search_blocks` box), **Exclude**, **Highlight** (toggles `SceneCallback.highlight` to that block's ref), header **Copy list** (`ctx.copy_text(materials_text(..))`), "Excluded: N · Restore" line when `exclude` non-empty. Manual check: replace then `Ctrl+Z` returns the previous blocks; exclude red wool reconverts without red.
+- [x] **Step 6: Commit** `feat(gui): material replace, exclude, highlight and copy list`
 
 ---
 
@@ -601,9 +601,9 @@ pub fn neighbor(size: UVec3, cell: UVec3, face: u8) -> Option<UVec3>; // None ou
 
   Origin inside a solid cell → that cell, with the face opposite the dominant axis of `dir`.
 
-- [ ] **Step 1: Write failing tests:** `hits_first_solid_cell` (ray from (-5,0.5,0.5) +X into 4³ grid with only (2,0,0) solid → cell (2,0,0), face 1 (-X)), `misses_return_none` (ray parallel outside), `grazing_an_edge_is_deterministic` (ray along y=1.0 exactly hits a defined cell, not a panic/NaN), `axis_aligned_dir_with_zero_components`, `origin_inside_grid`, `neighbor_out_of_bounds_is_none`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5: Commit** `feat(gui): DDA voxel picking`
+- [x] **Step 1: Write failing tests:** `hits_first_solid_cell` (ray from (-5,0.5,0.5) +X into 4³ grid with only (2,0,0) solid → cell (2,0,0), face 1 (-X)), `misses_return_none` (ray parallel outside), `grazing_an_edge_is_deterministic` (ray along y=1.0 exactly hits a defined cell, not a panic/NaN), `axis_aligned_dir_with_zero_components`, `origin_inside_grid`, `neighbor_out_of_bounds_is_none`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5: Commit** `feat(gui): DDA voxel picking`
 
 ### Task 15: Editing tools, incremental remesh, hover outline
 
@@ -620,11 +620,11 @@ pub enum ToolAction { Nothing, Edit(Edit), SetActive(BlockRef) }
 pub fn apply_tool(tool: Tool, hit: Hit, active: BlockRef, grid: &EditedGrid) -> ToolAction;
 ```
 
-- [ ] **Step 1: Write failing tests:** `place_goes_on_the_hit_face` (hit (1,1,1) face +Y → change at (1,2,1)), `place_outside_grid_is_nothing` (face points out of bounds), `remove_sets_air`, `paint_changes_hit_cell`, `paint_with_same_block_is_nothing`, `eyedropper_sets_active`, `orbit_does_nothing`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** Wire into `app.rs`: viewport toolbar (Orbit/Place/Remove/Paint/Eyedropper + active block button opening the `search_blocks` picker; clicking a Materials row also sets active); primary click with a non-Orbit tool → `apply_tool` → `Project::edit` → `dirty_chunks` → `mesh_chunk` + `set_chunk` synchronously; Ctrl+Z / Ctrl+Y → `undo`/`redo` + same remesh; hover cell outline: project the 12 cube edges with `view_proj` and draw with `ui.painter()`.
-- [ ] **Step 6: Manual check:** place/remove/paint on a model; undo/redo returns exactly; edits survive a palette change; size change asks "Changing the size discards N edits"; export after editing and load in Litematica.
-- [ ] **Step 7: Commit** `feat(gui): place, remove, paint and eyedropper tools with undo`
+- [x] **Step 1: Write failing tests:** `place_goes_on_the_hit_face` (hit (1,1,1) face +Y → change at (1,2,1)), `place_outside_grid_is_nothing` (face points out of bounds), `remove_sets_air`, `paint_changes_hit_cell`, `paint_with_same_block_is_nothing`, `eyedropper_sets_active`, `orbit_does_nothing`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** Wire into `app.rs`: viewport toolbar (Orbit/Place/Remove/Paint/Eyedropper + active block button opening the `search_blocks` picker; clicking a Materials row also sets active); primary click with a non-Orbit tool → `apply_tool` → `Project::edit` → `dirty_chunks` → `mesh_chunk` + `set_chunk` synchronously; Ctrl+Z / Ctrl+Y → `undo`/`redo` + same remesh; hover cell outline: project the 12 cube edges with `view_proj` and draw with `ui.painter()`.
+- [x] **Step 6: Manual check:** place/remove/paint on a model; undo/redo returns exactly; edits survive a palette change; size change asks "Changing the size discards N edits"; export after editing and load in Litematica.
+- [x] **Step 7: Commit** `feat(gui): place, remove, paint and eyedropper tools with undo`
 
 ---
 
@@ -647,20 +647,20 @@ pub fn find_jars(mc_dir: &Path) -> Vec<JarCandidate>;   // versions/<v>/<v>.jar,
 pub struct JarCandidate { pub path: PathBuf, pub usable: bool } // usable = zip with assets/minecraft/blockstates/stone.json
 ```
 
-- [ ] **Step 1: Write failing tests** (temp dirs, `fake_jar` from `test_support`): `detects_existing_minecraft_dirs_only`, `finds_version_jars` (two versions + a stray file → 2 candidates), `marks_jars_without_assets_unusable` (a zip without blockstates → `usable == false`), `settings_roundtrip_json`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** `app.rs`: load with `eframe::get_value(storage, STORAGE_KEY)`, save in `App::save`. First run: detection dialog listing candidates with checkboxes (unusable ones greyed with "no textures inside; choose another jar"). Settings window (File → Settings…): jars list (add/remove), packs list (add/remove/move up/down = priority), colors table (Bundled / file), button **Generate from my jars…** → `Job::BuildColors` (output chosen with `rfd` save), on success sets `colors` and resubmits the conversion. Invalid jar/pack → `ColorTable` error text shown in Settings, preview falls back to flat colors. When jars change → `Job::Textures` with every table id → rebuild atlas (`block_keys` + `Atlas::build`) and remesh-free re-upload (`set_atlas`; UVs change, so re-upload all chunks).
-- [ ] **Step 6: Manual check** with `local/1.21.11.jar`: real textures appear; a resource pack changes them; removing jars falls back to flat colors with the discreet "Configure textures" notice.
-- [ ] **Step 7: Commit** `feat(gui): settings, .minecraft detection and game textures`
+- [x] **Step 1: Write failing tests** (temp dirs, `fake_jar` from `test_support`): `detects_existing_minecraft_dirs_only`, `finds_version_jars` (two versions + a stray file → 2 candidates), `marks_jars_without_assets_unusable` (a zip without blockstates → `usable == false`), `settings_roundtrip_json`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5:** `app.rs`: load with `eframe::get_value(storage, STORAGE_KEY)`, save in `App::save`. First run: detection dialog listing candidates with checkboxes (unusable ones greyed with "no textures inside; choose another jar"). Settings window (File → Settings…): jars list (add/remove), packs list (add/remove/move up/down = priority), colors table (Bundled / file), button **Generate from my jars…** → `Job::BuildColors` (output chosen with `rfd` save), on success sets `colors` and resubmits the conversion. Invalid jar/pack → `ColorTable` error text shown in Settings, preview falls back to flat colors. When jars change → `Job::Textures` with every table id → rebuild atlas (`block_keys` + `Atlas::build`) and remesh-free re-upload (`set_atlas`; UVs change, so re-upload all chunks).
+- [x] **Step 6: Manual check** with `local/1.21.11.jar`: real textures appear; a resource pack changes them; removing jars falls back to flat colors with the discreet "Configure textures" notice.
+- [x] **Step 7: Commit** `feat(gui): settings, .minecraft detection and game textures`
 
 ### Task 17: Shortcuts, close confirmation, GPU error, docs, acceptance
 
 **Files:** Modify: `app.rs`, `main.rs`, `README.md`, `docs/superpowers/specs/2026-12-10-cantera-gui-design.md`
 
-- [ ] **Step 1:** Shortcuts via `ctx.input_mut(|i| i.consume_shortcut(..))`: Ctrl+O, Ctrl+E, Ctrl+Z, Ctrl+Y (and Ctrl+Shift+Z), F, 1–4, Esc. Skip them while a text field has focus (`ctx.wants_keyboard_input()`).
-- [ ] **Step 2:** Close with `project.unsaved` → intercept `ViewportCommand::Close` (`ctx.input(|i| i.viewport().close_requested())` + `CancelClose`) and show "You have edits that were not exported. Quit anyway?".
-- [ ] **Step 3:** `main.rs`: if `run_native` returns an error (no compatible wgpu adapter), print and show a native message box via `rfd::MessageDialog` with the reason and "You can still use the cantera command-line tool."; exit code 1.
-- [ ] **Step 4:** `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` → PASS; push nothing, but verify CI config by reading the workflow once more.
-- [ ] **Step 5:** README: "Desktop app" section (run `cantera-gui`, textures from your own jars, nothing from Mojang is bundled). Spec: status "implementado; falta aceptación manual".
-- [ ] **Step 6: Commit** `feat(gui): shortcuts, unsaved-edits guard, GPU error screen; docs`
+- [x] **Step 1:** Shortcuts via `ctx.input_mut(|i| i.consume_shortcut(..))`: Ctrl+O, Ctrl+E, Ctrl+Z, Ctrl+Y (and Ctrl+Shift+Z), F, 1–4, Esc. Skip them while a text field has focus (`ctx.wants_keyboard_input()`).
+- [x] **Step 2:** Close with `project.unsaved` → intercept `ViewportCommand::Close` (`ctx.input(|i| i.viewport().close_requested())` + `CancelClose`) and show "You have edits that were not exported. Quit anyway?".
+- [x] **Step 3:** `main.rs`: if `run_native` returns an error (no compatible wgpu adapter), print and show a native message box via `rfd::MessageDialog` with the reason and "You can still use the cantera command-line tool."; exit code 1.
+- [x] **Step 4:** `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` → PASS; push nothing, but verify CI config by reading the workflow once more.
+- [x] **Step 5:** README: "Desktop app" section (run `cantera-gui`, textures from your own jars, nothing from Mojang is bundled). Spec: status "implementado; falta aceptación manual".
+- [x] **Step 6: Commit** `feat(gui): shortcuts, unsaved-edits guard, GPU error screen; docs`
 - [ ] **Step 7: Manual acceptance (needs Ian, spec risk 6):** open Ian's real models; preview resembles the in-game result; edit blocks by hand; export both formats; load in WorldEdit and Litematica after editing. Record the results in the spec like the v1 acceptance (`docs: record GUI acceptance results`).

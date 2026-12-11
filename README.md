@@ -104,6 +104,35 @@ Unknown ids are reported and ignored.
   Minecraft folder, open the Litematica load menu (default `M`, then *Load
   Schematics*) and place it.
 
+## Desktop app
+
+`cantera-gui` previews the result in 3D before you export it:
+
+```sh
+cargo install --path crates/cantera-gui
+cantera-gui            # or: cantera-gui house.glb
+```
+
+- Open a model (File → Open…, `Ctrl+O`, or drop it on the window) and the
+  preview appears in a few seconds. Size, palette, fill and the other `convert`
+  options are in the left panel; the preview updates as you change them.
+- The **Materials** panel lists every block with its count. Select one to
+  **Replace…** it everywhere, **Exclude** it from the palette, or
+  **Highlight** it in the preview. **Copy list** puts the list on the clipboard.
+- Edit single blocks with the toolbar: **Place** (`1`), **Remove** (`2`),
+  **Paint** (`3`) and **Eyedropper** (`4`); `Esc` goes back to orbiting.
+  `Ctrl+Z` / `Ctrl+Y` undo and redo. Drag to orbit, right-drag to pan, scroll
+  to zoom, `F` to frame the model.
+- **Export…** (`Ctrl+E`) writes exactly what the preview shows, edits
+  included, as `.schem` or `.litematic`.
+- With a client jar configured (it is detected on first start, or set in
+  File → Settings…), blocks show their real game textures, read from your own
+  files; nothing from Mojang is bundled. Without one the preview uses flat
+  colors. Settings also has **Generate from my jars…**, the same as
+  `cantera colors build`.
+
+The app needs a GPU supported by wgpu (Vulkan, Metal, DirectX 12 or OpenGL).
+
 ## Regenerating the color table
 
 The colors cantera knows (`data/blocks.json`) were measured from the textures of
@@ -140,7 +169,8 @@ cargo test --workspace
 ```
 
 The library (`cantera-core`) has no terminal output and can be reused by other
-front ends; the `cantera` binary lives in `cantera-cli`.
+front ends; the `cantera` binary lives in `cantera-cli` and the desktop app in
+`cantera-gui`.
 
 ## License
 
