@@ -697,7 +697,11 @@ dependencies = [
  "cantera-core",
  "eframe",
  "glam",
+ "image",
  "rayon",
+ "serde_json",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]

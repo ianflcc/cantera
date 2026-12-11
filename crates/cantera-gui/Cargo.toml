@@ -27,3 +27,9 @@ eframe = { version = "0.38", default-features = false, features = [
 ] }
 glam = "0.29"
 rayon = "1"
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
