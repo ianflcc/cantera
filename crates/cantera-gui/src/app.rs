@@ -14,7 +14,9 @@ use crate::tools::{
 };
 use crate::view::atlas::{block_keys, block_tiles, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
-use crate::view::mesher::{dirty_chunks, mesh_all, mesh_keys, remesh_is_big, Quad, Shaped};
+use crate::view::mesher::{
+    dirty_chunks, lod_level, mesh_all, mesh_chunk_lod, mesh_keys, remesh_is_big, Quad, Shaped, SIDE,
+};
 use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use crate::view::shape::texture_sources;
@@ -26,7 +28,7 @@ use cantera_world::{BlockId, EditedWorld, WorldEdit};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
 use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -80,6 +82,11 @@ struct Meshed {
     chunks: HashMap<IVec3, Vec<Quad>>,
 }
 
+struct LodMeshed {
+    gen: u64,
+    items: Vec<(IVec3, u32, Vec<Quad>)>,
+}
+
 pub struct CanteraApp {
     ctx: egui::Context,
     project: Project,
@@ -108,6 +115,11 @@ pub struct CanteraApp {
     /// Atlas UVs of each face, per block ref of the edited grid.
     uvs: Vec<[[f32; 4]; 6]>,
     chunks: HashMap<IVec3, Vec<Quad>>,
+    chunk_lod: HashMap<IVec3, u32>,
+    lod_cache: HashMap<(IVec3, u32), Vec<Quad>>,
+    lod_pending: HashSet<(IVec3, u32)>,
+    lod_tx: Sender<LodMeshed>,
+    lod_rx: Receiver<LodMeshed>,
     mesh_gen: u64,
     mesh_tx: Sender<Meshed>,
     mesh_rx: Receiver<Meshed>,
@@ -198,6 +210,7 @@ impl CanteraApp {
         let ctx = cc.egui_ctx.clone();
         let worker = Worker::spawn(Box::new(move || ctx.request_repaint()));
         let (mesh_tx, mesh_rx) = channel();
+        let (lod_tx, lod_rx) = channel();
         let settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
@@ -227,6 +240,11 @@ impl CanteraApp {
             atlas_texture: None,
             uvs: Vec::new(),
             chunks: HashMap::new(),
+            chunk_lod: HashMap::new(),
+            lod_cache: HashMap::new(),
+            lod_pending: HashSet::new(),
+            lod_tx,
+            lod_rx,
             mesh_gen: 0,
             mesh_tx,
             mesh_rx,
@@ -511,9 +529,31 @@ impl CanteraApp {
             if m.gen == self.mesh_gen {
                 self.meshing = false;
                 self.chunks = m.chunks;
+                self.chunk_lod.clear();
+                self.lod_cache.clear();
+                self.lod_pending.clear();
                 self.upload_all();
             }
         }
+        while let Ok(m) = self.lod_rx.try_recv() {
+            if m.gen == self.mesh_gen {
+                let mut changed = Vec::new();
+                for (chunk, step, quads) in m.items {
+                    self.lod_pending.remove(&(chunk, step));
+                    self.lod_cache.insert((chunk, step), quads);
+                    let current = *self.chunk_lod.get(&chunk).unwrap_or(&1);
+                    let center = (chunk * SIDE).as_vec3() + Vec3::splat(SIDE as f32 * 0.5);
+                    if lod_level(current, self.camera.eye().distance(center)) == step {
+                        self.chunk_lod.insert(chunk, step);
+                        changed.push(chunk);
+                    }
+                }
+                if !changed.is_empty() {
+                    self.upload_chunks(changed);
+                }
+            }
+        }
+        self.update_lod();
         if self.debounce.poll(Instant::now()).is_some() {
             self.request_convert(false);
         }
@@ -830,6 +870,9 @@ impl CanteraApp {
         };
         self.mesh_gen += 1;
         self.meshing = true;
+        self.chunk_lod.clear();
+        self.lod_cache.clear();
+        self.lod_pending.clear();
         let gen = self.mesh_gen;
         let tx = self.mesh_tx.clone();
         let ctx = self.ctx.clone();
@@ -846,6 +889,61 @@ impl CanteraApp {
         self.uvs.get(q.block as usize).map_or([0.0; 4], |f| f[face])
     }
 
+    fn active_quads(&self, chunk: IVec3) -> &[Quad] {
+        let step = *self.chunk_lod.get(&chunk).unwrap_or(&1);
+        if step > 1 {
+            if let Some(q) = self.lod_cache.get(&(chunk, step)) {
+                return q.as_slice();
+            }
+        }
+        self.chunks.get(&chunk).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    fn update_lod(&mut self) {
+        if self.meshing || self.chunks.is_empty() {
+            return;
+        }
+        let eye = self.camera.eye();
+        let half = Vec3::splat(SIDE as f32 * 0.5);
+        let mut to_upload = Vec::new();
+        let mut to_mesh = Vec::new();
+        for &chunk in self.chunks.keys() {
+            let current = *self.chunk_lod.get(&chunk).unwrap_or(&1);
+            let center = (chunk * SIDE).as_vec3() + half;
+            let target = lod_level(current, eye.distance(center));
+            if target == current {
+                continue;
+            }
+            if target == 1 || self.lod_cache.contains_key(&(chunk, target)) {
+                self.chunk_lod.insert(chunk, target);
+                to_upload.push(chunk);
+            } else if self.lod_pending.insert((chunk, target)) {
+                to_mesh.push((chunk, target));
+            }
+        }
+        if !to_upload.is_empty() {
+            self.upload_chunks(to_upload);
+        }
+        if !to_mesh.is_empty() {
+            let Some(world) = self.project.world.clone() else {
+                return;
+            };
+            let gen = self.mesh_gen;
+            let tx = self.lod_tx.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                use rayon::prelude::*;
+                let shaped = Shaped::new(&world);
+                let items: Vec<(IVec3, u32, Vec<Quad>)> = to_mesh
+                    .into_par_iter()
+                    .map(|(k, step)| (k, step, mesh_chunk_lod(&shaped, k, step)))
+                    .collect();
+                let _ = tx.send(LodMeshed { gen, items });
+                ctx.request_repaint();
+            });
+        }
+    }
+
     fn upload_all(&mut self) {
         // A block interned since the last refresh has no UVs yet.
         if BlockId::from_index(self.uvs.len() as u32).is_some() {
@@ -860,8 +958,9 @@ impl CanteraApp {
         };
         scene.clear_chunks();
         let mut limited = false;
-        for (chunk, quads) in &self.chunks {
-            limited |= !scene.set_chunk(&rs.device, &rs.queue, *chunk, quads, |q| self.uv_of(q));
+        for &chunk in self.chunks.keys() {
+            let quads = self.active_quads(chunk);
+            limited |= !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.uv_of(q));
         }
         self.preview_limited = limited;
     }
@@ -879,7 +978,7 @@ impl CanteraApp {
         };
         let mut limited = self.preview_limited;
         for chunk in keys {
-            let quads = self.chunks.get(&chunk).map(Vec::as_slice).unwrap_or(&[]);
+            let quads = self.active_quads(chunk);
             if !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.uv_of(q)) {
                 limited = true;
             }
@@ -1324,6 +1423,11 @@ impl CanteraApp {
         let shaped = Shaped::new(grid);
         let dirty = dirty_chunks(cells.iter().copied());
         for (chunk, quads) in mesh_keys(&shaped, &dirty) {
+            self.lod_cache.remove(&(chunk, 2));
+            self.lod_cache.remove(&(chunk, 4));
+            self.lod_pending.remove(&(chunk, 2));
+            self.lod_pending.remove(&(chunk, 4));
+            self.chunk_lod.remove(&chunk);
             if quads.is_empty() {
                 self.chunks.remove(&chunk);
             } else {

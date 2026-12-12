@@ -263,6 +263,184 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
     quads
 }
 
+/// Distances (in blocks, eye to section center) where a chunk switches between
+/// full detail (1), 2× coarse (2) and 4× coarse (4).
+pub const LOD_NEAR: f32 = 192.0;
+pub const LOD_FAR: f32 = 384.0;
+pub const LOD_HYSTERESIS: f32 = 16.0;
+
+/// Target LOD step (`1`, `2`, or `4`) given the chunk's `current` step and
+/// `dist` from the camera eye to the section center, with hysteresis to avoid
+/// popping back and forth at the boundary.
+pub fn lod_level(current: u32, dist: f32) -> u32 {
+    match current {
+        1 => {
+            if dist > LOD_FAR + LOD_HYSTERESIS {
+                4
+            } else if dist > LOD_NEAR + LOD_HYSTERESIS {
+                2
+            } else {
+                1
+            }
+        }
+        2 => {
+            if dist < LOD_NEAR - LOD_HYSTERESIS {
+                1
+            } else if dist > LOD_FAR + LOD_HYSTERESIS {
+                4
+            } else {
+                2
+            }
+        }
+        _ => {
+            if dist < LOD_NEAR - LOD_HYSTERESIS {
+                1
+            } else if dist < LOD_FAR - LOD_HYSTERESIS {
+                2
+            } else {
+                4
+            }
+        }
+    }
+}
+
+/// Most common non-air block in the `step³` sub-cube starting at `origin`
+/// inside `cells` (same rule as `cantera-render`'s `representative`).
+fn representative(cells: &[u32; SECTION_CELLS], origin: IVec3, step: i32) -> u32 {
+    let mut best = 0u32;
+    let mut best_n = 0u32;
+    let mut seen: [(u32, u32); 8] = [(0, 0); 8];
+    let mut used = 0usize;
+    for dy in 0..step {
+        for dz in 0..step {
+            for dx in 0..step {
+                let b = cells[index_of(origin + IVec3::new(dx, dy, dz))];
+                if b == 0 {
+                    continue;
+                }
+                let i = match seen[..used].iter().position(|(id, _)| *id == b) {
+                    Some(i) => i,
+                    None if used < seen.len() => {
+                        seen[used] = (b, 0);
+                        used += 1;
+                        used - 1
+                    }
+                    None => continue,
+                };
+                seen[i].1 += 1;
+                if seen[i].1 > best_n {
+                    best_n = seen[i].1;
+                    best = b;
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Meshes the section at `key` at coarse resolution `step` (`2` or `4`): each
+/// `step³` cell takes its most common non-air block, drawn as greedy-merged
+/// full cubes with `scale = step`.
+pub fn mesh_chunk_lod(v: &impl Voxels, key: IVec3, step: u32) -> Vec<Quad> {
+    if step <= 1 {
+        return mesh_chunk(v, key);
+    }
+    let step_i = step as i32;
+    debug_assert!(step == 2 || step == 4);
+    let mut cells = [0u32; SECTION_CELLS];
+    if !v.read_section(key, &mut cells) {
+        return Vec::new();
+    }
+    let n = SIDE / step_i;
+    let n_u = n as usize;
+    let mut coarse = vec![0u32; n_u * n_u * n_u];
+    for cy in 0..n {
+        for cz in 0..n {
+            for cx in 0..n {
+                let rep = representative(&cells, IVec3::new(cx, cy, cz) * step_i, step_i);
+                coarse[(cx + cz * n + cy * n * n) as usize] = rep;
+            }
+        }
+    }
+    let at = |x: i32, y: i32, z: i32| coarse[(x + z * n + y * n * n) as usize];
+    let base = key * SIDE;
+    let mut quads = Vec::new();
+    let mut mask = vec![0u32; n_u * n_u];
+
+    for (face, &dir) in FACE_DIRS.iter().enumerate() {
+        let (d, u, v_axis) = face_axes(face as u8);
+        let positive = face % 2 == 0;
+        for s in 0..n {
+            for b in 0..n {
+                for a in 0..n {
+                    let mut c = [0i32; 3];
+                    c[d] = s;
+                    c[u] = a;
+                    c[v_axis] = b;
+                    let block = at(c[0], c[1], c[2]);
+                    if block == 0 {
+                        mask[(a + b * n) as usize] = 0;
+                        continue;
+                    }
+                    let next = if (positive && s + 1 < n) || (!positive && s > 0) {
+                        let mut nc = c;
+                        nc[d] += dir[d];
+                        at(nc[0], nc[1], nc[2])
+                    } else {
+                        let mut p = [0i32; 3];
+                        p[u] = a * step_i + step_i / 2;
+                        p[v_axis] = b * step_i + step_i / 2;
+                        p[d] = if positive { SIDE } else { -1 };
+                        v.block(base + IVec3::from_array(p))
+                    };
+                    mask[(a + b * n) as usize] = if next == 0 { block } else { 0 };
+                }
+            }
+            for b in 0..n {
+                let mut a = 0;
+                while a < n {
+                    let block = mask[(a + b * n) as usize];
+                    if block == 0 {
+                        a += 1;
+                        continue;
+                    }
+                    let mut w = 1;
+                    while a + w < n && mask[(a + w + b * n) as usize] == block {
+                        w += 1;
+                    }
+                    let mut h = 1;
+                    'grow: while b + h < n {
+                        for k in 0..w {
+                            if mask[(a + k + (b + h) * n) as usize] != block {
+                                break 'grow;
+                            }
+                        }
+                        h += 1;
+                    }
+                    for j in 0..h {
+                        for k in 0..w {
+                            mask[(a + k + (b + j) * n) as usize] = 0;
+                        }
+                    }
+                    let mut l = [0i32; 3];
+                    l[d] = s * step_i;
+                    l[u] = a * step_i;
+                    l[v_axis] = b * step_i;
+                    quads.push(Quad::merged_cube_face(
+                        base + IVec3::from_array(l),
+                        face as u8,
+                        block,
+                        [w as u16, h as u16],
+                        step as u8,
+                    ));
+                    a += w;
+                }
+            }
+        }
+    }
+    quads
+}
+
 /// Every non-empty section, meshed in parallel.
 pub fn mesh_all(v: &(impl Voxels + Sync)) -> HashMap<IVec3, Vec<Quad>> {
     v.section_keys()
@@ -761,5 +939,43 @@ mod tests {
         let quads = mesh_chunk(&m, IVec3::ZERO);
         assert_eq!(quads.len(), 4 * 6);
         assert!(quads.iter().all(|q| q.span == [1, 1] && q.scale == 1));
+    }
+
+    #[test]
+    fn lod_full_section_one_cube() {
+        let m = Map::solid(SIDE);
+        let quads = mesh_chunk_lod(&m, IVec3::ZERO, 4);
+        assert_eq!(quads.len(), 6);
+        assert!(quads.iter().all(|q| q.scale == 4 && q.span == [4, 4]));
+    }
+
+    #[test]
+    fn lod_keeps_silhouette() {
+        let mut m = Map::default();
+        for y in 0..SIDE {
+            m.set(IVec3::new(0, y, 0), 1);
+        }
+        let quads = mesh_chunk_lod(&m, IVec3::ZERO, 2);
+        assert!(!quads.is_empty());
+        assert!(quads.iter().all(|q| q.scale == 2));
+        // Top of the 1x16x1 tower must still reach y = 16 (cell.y + scale == 16 on face +Y).
+        assert!(
+            quads
+                .iter()
+                .any(|q| q.face == 2 && q.cell.y + i32::from(q.scale) == SIDE),
+            "tower silhouette lost: {quads:?}"
+        );
+    }
+
+    #[test]
+    fn lod_hysteresis() {
+        assert_eq!(lod_level(1, 200.0), 1);
+        assert_eq!(lod_level(1, 209.0), 2);
+        assert_eq!(lod_level(2, 180.0), 2);
+        assert_eq!(lod_level(2, 175.0), 1);
+        assert_eq!(lod_level(2, 395.0), 2);
+        assert_eq!(lod_level(2, 401.0), 4);
+        assert_eq!(lod_level(4, 370.0), 4);
+        assert_eq!(lod_level(4, 367.0), 2);
     }
 }

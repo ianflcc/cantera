@@ -94,16 +94,23 @@ pub fn quad_vertices(q: &Quad, uv: [f32; 4]) -> [Vertex; 4] {
     };
     CORNERS[face].map(|c| {
         let p = lo + Vec3::from(c) * extent;
-        // Texture coordinates in block units: sides keep the texture's top up,
-        // and a box smaller than the cell shows the part of the texture it covers.
-        let (s, t) = match face {
-            0 | 1 => (p.z, y_top - p.y),
-            4 | 5 => (p.x, y_top - p.y),
-            _ => (p.x, p.z),
+        // LOD quads (scale > 1) signal the shader via negative UV to sample
+        // the 1 px mip (average tile colour) instead of repeating the tile.
+        let uv_out = if q.scale > 1 {
+            [-1.0, -1.0]
+        } else {
+            // Texture coordinates in block units: sides keep the texture's top up,
+            // and a box smaller than the cell shows the part of the texture it covers.
+            let (s, t) = match face {
+                0 | 1 => (p.z, y_top - p.y),
+                4 | 5 => (p.x, y_top - p.y),
+                _ => (p.x, p.z),
+            };
+            [s, t]
         };
         Vertex {
             pos: (base + p).into(),
-            uv: [s, t],
+            uv: uv_out,
             slot,
             shade: SHADE[face],
             block: q.block,
@@ -116,7 +123,8 @@ pub fn quad_vertices(q: &Quad, uv: [f32; 4]) -> [Vertex; 4] {
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
     highlight: u32,
-    _pad: [u32; 3],
+    max_mip: f32,
+    _pad: [u32; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +219,7 @@ const SHADER: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     highlight: u32,
-    pad0: u32,
+    max_mip: f32,
     pad1: u32,
     pad2: u32,
 };
@@ -246,15 +254,17 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-    let local = fract(in.uv);
-    let tex = in.slot.xy + local * in.slot.zw;
-    let texel = textureSampleGrad(
-        atlas,
-        atlas_sampler,
-        tex,
-        dpdx(in.uv) * in.slot.zw,
-        dpdy(in.uv) * in.slot.zw,
-    );
+    let ddx = dpdx(in.uv) * in.slot.zw;
+    let ddy = dpdy(in.uv) * in.slot.zw;
+    var texel: vec4<f32>;
+    if (in.uv.x < 0.0) {
+        let center = in.slot.xy + 0.5 * in.slot.zw;
+        texel = textureSampleLevel(atlas, atlas_sampler, center, u.max_mip);
+    } else {
+        let local = fract(in.uv);
+        let tex = in.slot.xy + local * in.slot.zw;
+        texel = textureSampleGrad(atlas, atlas_sampler, tex, ddx, ddy);
+    }
     // Plants and leaves have holes: cut them out.
     if (texel.a < 0.5) {
         discard;
@@ -276,6 +286,7 @@ pub struct SceneResources {
     uniform_group: wgpu::BindGroup,
     atlas_layout: wgpu::BindGroupLayout,
     atlas_group: Option<wgpu::BindGroup>,
+    max_mip: f32,
     chunks: HashMap<IVec3, ChunkBuffers>,
     faces: u64,
 }
@@ -439,6 +450,7 @@ impl SceneResources {
             uniform_group,
             atlas_layout,
             atlas_group: None,
+            max_mip: 0.0,
             chunks: HashMap::new(),
             faces: 0,
         }
@@ -491,6 +503,7 @@ impl SceneResources {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        self.max_mip = atlas.levels().saturating_sub(1) as f32;
         self.atlas_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cantera atlas"),
             layout: &self.atlas_layout,
@@ -653,7 +666,8 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             let u = Uniforms {
                 view_proj: self.view_proj.to_cols_array_2d(),
                 highlight: self.highlight,
-                _pad: [0; 3],
+                max_mip: scene.max_mip,
+                _pad: [0; 2],
             };
             queue.write_buffer(&scene.uniforms, 0, bytemuck::bytes_of(&u));
         }
