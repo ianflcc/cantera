@@ -17,6 +17,7 @@ pub mod load;
 pub mod matching;
 pub mod mesh;
 pub mod pipeline;
+pub mod python;
 pub mod registry;
 pub mod report;
 pub mod sample;
