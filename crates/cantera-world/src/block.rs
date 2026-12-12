@@ -12,6 +12,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct BlockId(pub(crate) u32);
 
+/// "No edit here" in an [`crate::EditedWorld`] layer. Never interned and
+/// never handed out of the crate: `name` and `is_air` would panic on it.
+pub(crate) const NO_EDIT: BlockId = BlockId(u32::MAX);
+
 /// Lowest Jaro-Winkler similarity for a "did you mean" suggestion.
 const SUGGEST_MIN: f64 = 0.85;
 

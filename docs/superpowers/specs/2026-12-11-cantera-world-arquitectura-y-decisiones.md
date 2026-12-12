@@ -243,6 +243,12 @@ rápido posible sin importar el trabajo:
   `textureSampleGrad`), LOD lejano con el color medio de la textura, descarte
   de chunks por frustum y buffers reutilizados. Las formas no cúbicas y el pick
   no cambian.
+- **W34. La capa de ediciones guarda cada sección en un `Arc` y un relleno
+  marca todas sus celdas como edición.** Clonar un `EditedWorld` (instantánea
+  para el render o el guardado) copia punteros por sección, no celdas; solo la
+  sección que se escribe se duplica. `plan_fill` escribe el bloque también
+  donde la base ya lo muestra, para que el relleno siga ahí cuando el script
+  cambie la base; `plan_set` sí omite las celdas que no cambian lo visible.
 
 ### Verificación del criterio de la fase 6
 
