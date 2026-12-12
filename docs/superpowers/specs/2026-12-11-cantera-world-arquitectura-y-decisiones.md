@@ -180,18 +180,69 @@ Detalle en `2026-12-11-cantera-fase7-gui-design.md`.
   convertir el `World` del script a una rejilla densa (no aguanta mundos
   grandes: una ciudad de 2000×384×2000 serían ~6 GB).
 - **W24. El script corre en un subproceso y llega en un volcado `.cworld`.**
-  Secciones crudas con paleta por nombre (W6) y un hash por sección para
-  re-mallar solo lo que cambió, sin gzip. Se descartó Python embebido en la
-  GUI (ata la GUI a una versión de Python y un script colgado o una extensión
-  que revienta la tumban) y usar `.litematic` como intercambio (el gzip pone en
-  riesgo el objetivo de < 1 s).
+  *(Revisada por W28 y W29: se mantiene "Python fuera de la GUI", pero con un
+  worker caliente y un delta por tubería.)* Secciones crudas con paleta por
+  nombre (W6) y un hash por sección para re-mallar solo lo que cambió, sin
+  gzip. Se descartó Python embebido en la GUI (ata la GUI a una versión de
+  Python y un script colgado o una extensión que revienta la tumban) y usar
+  `.litematic` como intercambio (el gzip pone en riesgo el objetivo de < 1 s).
 - **W25. Las ediciones a mano viven en `script.edits.json`, junto al script.**
   La GUI las aplica al recargar y al exportar, y `World.apply_edits(path)` deja
   que `cantera run`, el MCP o un agente obtengan el mismo resultado.
 - **W26. Vigilancia de archivos por sondeo de `mtime`** (~250 ms, con
-  debounce), sin el crate `notify`: los editores en Windows guardan
-  renombrando archivos y el conjunto vigilado (el script y los `.py` locales
-  que importa) es pequeño.
+  debounce), sin el crate `notify`. *(Revisada por W31: el sondeo añadía
+  ~125 ms de media.)* Los editores en Windows guardan renombrando archivos y
+  el conjunto vigilado (el script y los `.py` locales que importa) es pequeño.
+
+**Revisión por rendimiento (2026-12-11).** Medido con `pueblo`, el diseño
+anterior gastaba ~850 ms por recarga para ~30 ms de trabajo real: arrancar
+Python (~70 ms), importar numpy (129 ms) y cantera (10–40 ms), el subproceso
+completo (720 ms) y el sondeo (~125 ms de media). Ian pidió el diseño más
+rápido posible sin importar el trabajo:
+
+- **W27. Objetivo: < 150 ms del guardado al cuadro** con `pueblo` (estimado
+  < 100 ms), y sobrecarga < 150 ms (total menos el tiempo del script) con
+  `ciudad` y un terreno de 2000×2000. Sustituye al "< 1 s" de la hoja de ruta.
+  La ventana nunca se congela.
+- **W28. Worker Python caliente de un solo uso.** `python -m cantera._worker`
+  arranca antes de hacer falta, precarga `cantera`, `numpy` y los módulos no
+  locales de la ejecución anterior, ejecuta un solo script y termina; mientras
+  corre ya hay otro de reserva (máximo 2 procesos). Un guardado nuevo mata al
+  que corre. Se descartó reutilizar un intérprete (estado sucio entre
+  ejecuciones, `importlib.reload` no es fiable con los módulos locales del
+  usuario), `fork` (no existe en Windows) y Python embebido (razones de W24;
+  el worker caliente da casi la misma latencia).
+- **W29. Delta de secciones por la tubería del worker.** El worker duplica su
+  descriptor 1 para un protocolo binario con marcos y manda el stdout del
+  script al stderr, así que los `print` llegan como un flujo de texto ordenado
+  y no pueden corromper el protocolo. Solo viajan las secciones cambiadas o
+  nuevas (paleta por nombre + `bits` + palabras de datos tal cual) y las claves
+  quitadas; la GUI traduce paletas sin tocar celdas. Se descartó el volcado
+  completo `.cworld` (escribir y leer todo en cada recarga) y la memoria
+  compartida (propuesta primero en la conversación: los deltas son pequeños,
+  la tubería da GB/s y se evita limpiar temporales y mapeos de procesos
+  matados; se medirá la primera carga de un mundo enorme).
+- **W30. Hash xxh3 de la representación de cada sección**, calculado en el
+  worker en paralelo; la GUI guarda los hashes que recibe y los manda con cada
+  orden de ejecución, así que no hay dos implementaciones que mantener
+  iguales. Un falso "cambió" cuesta un re-mallado de más; un falso "igual"
+  solo por colisión de 64 bits. Se descartó un hash canónico del contenido
+  (recorrer 4096 celdas por sección) y la huella de W15.
+- **W31. Vigilancia con `notify` sobre las carpetas + comprobación de `mtime`
+  cada ~1 s** como red de seguridad (eventos perdidos, unidades de red), con
+  20 ms de debounce, y sin recargar si los bytes del script y de sus módulos
+  locales no cambiaron. Vigilar carpetas y filtrar por nombre resuelve los
+  guardados por renombrado que motivaron W26.
+- **W32. `check()` incremental.** Las reglas por bloque solo miran vecinos a 1
+  bloque en los ejes, así que la GUI recalcula las secciones cambiadas y sus 6
+  vecinas y guarda un caché de avisos por sección. La regla de flotantes
+  (global) corre después del cuadro, en segundo plano, y se cancela si llega
+  otra recarga.
+- **W33. Render de la GUI para mundos grandes:** fusión de caras de cubo
+  completo con la misma textura (UV repetida con `fract` y
+  `textureSampleGrad`), LOD lejano con el color medio de la textura, descarte
+  de chunks por frustum y buffers reutilizados. Las formas no cúbicas y el pick
+  no cambian.
 
 ### Verificación del criterio de la fase 6
 
