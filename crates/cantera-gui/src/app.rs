@@ -2,7 +2,12 @@
 //! `state`, `jobs` and `view`; this file only wires them to egui.
 
 use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
-use crate::project_file;
+use crate::project_file::{self, Source};
+use crate::script::{
+    pool::{Pool, PythonSpawner},
+    watch::{WatchEvent, Watcher, DEBOUNCE as WATCH_DEBOUNCE, MTIME_POLL as WATCH_POLL},
+    ScriptApplied, ScriptSession,
+};
 use crate::settings::{
     default_minecraft_dirs, find_jars_last_played_first, game_version, Autosave, JarCandidate,
     Settings, STORAGE_KEY,
@@ -21,17 +26,18 @@ use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use crate::view::shape::texture_sources;
 use cantera_core::{
-    format_count, version, BlockFaces, FillMode, ModelParams, PaletteSource, SizeSpec, Stage, Up,
-    PRESETS,
+    format_count, python::find_python, version, BlockFaces, BlockTable, FillMode, ModelParams,
+    PaletteSource, SizeSpec, Stage, Up, PRESETS,
 };
-use cantera_world::{BlockId, EditedWorld, WorldEdit};
+use cantera_world::{BlockId, EditedWorld, World, WorldEdit};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
 use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const GRAY: [u8; 3] = [128, 128, 128];
@@ -39,15 +45,28 @@ const GRAY: [u8; 3] = [128, 128, 128];
 const MATERIAL_NAME_WIDTH: f32 = 170.0;
 const MODEL_EXTENSIONS: [&str; 4] = ["glb", "gltf", "obj", "stl"];
 const SCHEMATIC_EXTENSIONS: [&str; 2] = ["schem", "litematic"];
-const OPEN_EXTENSIONS: [&str; 7] = [
+const OPEN_EXTENSIONS: [&str; 8] = [
     "glb",
     "gltf",
     "obj",
     "stl",
     "schem",
     "litematic",
+    "py",
     project_file::EXTENSION,
 ];
+
+fn is_script(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("py"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScriptTab {
+    Output,
+    Errors,
+    Checks,
+}
 
 fn is_schematic(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -160,6 +179,17 @@ pub struct CanteraApp {
     scale_value: f32,
     interior_text: String,
     block_text: String,
+    /// Optional explicit Python interpreter for scripts.
+    python: Option<PathBuf>,
+    script_session: Option<ScriptSession>,
+    script_pool: Option<Pool>,
+    script_watcher: Option<Watcher>,
+    script_panel_open: bool,
+    script_tab: ScriptTab,
+    script_first_frame: bool,
+    /// Pending `(reload_at, script_ms)` for `CANTERA_GUI_TIMING=1` logging on
+    /// the frame right after GPU upload completes.
+    pending_timing: Option<(SystemTime, f64)>,
 }
 
 fn stage_label(stage: Stage) -> &'static str {
@@ -282,6 +312,14 @@ impl CanteraApp {
             scale_value: 1.0,
             interior_text: String::new(),
             block_text: String::new(),
+            python: settings.python.clone(),
+            script_session: None,
+            script_pool: None,
+            script_watcher: None,
+            script_panel_open: true,
+            script_tab: ScriptTab::Output,
+            script_first_frame: false,
+            pending_timing: None,
         };
         app.sync_size_widgets();
         app.interior_text = app.project.grid.interior.clone().unwrap_or_default();
@@ -380,12 +418,90 @@ impl CanteraApp {
     }
 
     fn open(&mut self, path: PathBuf) {
+        if is_script(&path) {
+            self.open_script(path);
+            return;
+        }
         if is_project(&path) {
             self.open_project(path, false);
             return;
         }
+        self.close_script();
         self.project.path = Some(path);
         self.request_convert(false);
+    }
+
+    fn close_script(&mut self) {
+        if let (Some(sess), Some(pool)) = (&mut self.script_session, &mut self.script_pool) {
+            sess.cancel_run(pool);
+        }
+        self.script_session = None;
+        self.script_pool = None;
+        self.script_watcher = None;
+        self.pending_timing = None;
+    }
+
+    fn open_script(&mut self, path: PathBuf) {
+        self.close_script();
+        self.remember_dir(&path);
+        self.project.path = Some(path.clone());
+        self.project.error = None;
+        self.project.original = None;
+        self.project.warnings.clear();
+        self.project.notices.clear();
+        self.project.history.clear();
+        self.chunks.clear();
+        self.chunk_lod.clear();
+        self.lod_cache.clear();
+        self.lod_pending.clear();
+        self.upload_all();
+
+        let mut sess = ScriptSession::new(path.clone());
+        let mut world = EditedWorld::new(Arc::new(World::new()));
+        if let Err(e) = sess.load_edits(&mut world) {
+            sess.push_log(format!("could not read edits file: {e}"), true);
+        }
+        self.project.world = Some(world);
+        if self.project.table.is_none() {
+            if let Ok(t) = BlockTable::bundled() {
+                self.project.table = Some(Arc::new(t));
+            }
+        }
+        self.project.revision += 1;
+        self.script_first_frame = true;
+        self.script_panel_open = true;
+
+        let ctx_wake = self.ctx.clone();
+        let wakeup: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx_wake.request_repaint());
+        match Watcher::with_wakeup(Arc::clone(&wakeup)) {
+            Ok(mut w) => {
+                w.set_files(vec![path.clone()]);
+                self.script_watcher = Some(w);
+            }
+            Err(e) => {
+                sess.push_log(format!("file watcher unavailable: {e}"), true);
+            }
+        }
+
+        match find_python(self.python.clone()) {
+            Ok(interp) => {
+                let mut pool = Pool::with_wakeup(
+                    Box::new(PythonSpawner {
+                        interpreter: interp,
+                    }),
+                    wakeup,
+                );
+                sess.start_run(&mut pool, None, Some(SystemTime::now()));
+                self.script_pool = Some(pool);
+                self.script_tab = ScriptTab::Output;
+            }
+            Err(msg) => {
+                sess.status_error = Some(msg.clone());
+                sess.push_log(msg, true);
+                self.script_tab = ScriptTab::Errors;
+            }
+        }
+        self.script_session = Some(sess);
     }
 
     /// Replaces everything with a saved project, asking first when there
@@ -401,8 +517,15 @@ impl CanteraApp {
         }
         match project_file::read(&path) {
             Ok(file) => {
+                if let Source::Script { path: script_path } = &file.source {
+                    self.active = file.active;
+                    self.selected = None;
+                    self.project_path = Some(path);
+                    self.open_script(script_path.clone());
+                    return;
+                }
                 if !self.project.load_project(&file) {
-                    self.project.error = Some("script projects are not supported yet".into());
+                    self.project.error = Some("unsupported project source".into());
                     return;
                 }
                 self.project.error = None;
@@ -554,11 +677,143 @@ impl CanteraApp {
             }
         }
         self.update_lod();
+        self.poll_script(ctx);
         if self.debounce.poll(Instant::now()).is_some() {
             self.request_convert(false);
         }
         if self.debounce.is_pending() {
             ctx.request_repaint_after(DEBOUNCE);
+        }
+    }
+
+    fn poll_script(&mut self, ctx: &egui::Context) {
+        if let Some((at, script_ms)) = self.pending_timing.take() {
+            if std::env::var_os("CANTERA_GUI_TIMING").is_some() {
+                let total = SystemTime::now()
+                    .duration_since(at)
+                    .unwrap_or_default()
+                    .as_secs_f64()
+                    * 1000.0;
+                eprintln!(
+                    "reload: {total:.1} ms (script {script_ms:.1} ms, overhead {:.1} ms)",
+                    total - script_ms
+                );
+            }
+        }
+        if self.script_session.is_none() {
+            return;
+        }
+
+        // 1. File watcher.
+        if let Some(watcher) = &mut self.script_watcher {
+            match watcher.poll(Instant::now()) {
+                WatchEvent::Changed { at } => {
+                    if let (Some(sess), Some(pool)) =
+                        (&mut self.script_session, &mut self.script_pool)
+                    {
+                        sess.start_run(pool, None, Some(at));
+                    }
+                }
+                WatchEvent::Missing(p) => {
+                    if let Some(sess) = &mut self.script_session {
+                        sess.status_error = Some(format!("script not found: {}", p.display()));
+                    }
+                }
+                WatchEvent::None => {}
+            }
+            if watcher.is_pending() {
+                ctx.request_repaint_after(WATCH_DEBOUNCE);
+            } else {
+                ctx.request_repaint_after(WATCH_POLL);
+            }
+        }
+
+        // 2. Worker pool events.
+        let events = self
+            .script_pool
+            .as_mut()
+            .map(Pool::poll)
+            .unwrap_or_default();
+        let mut dirty_sections: HashSet<IVec3> = HashSet::new();
+        let mut got_result = false;
+        let mut got_error = false;
+        let mut new_watch_files: Option<Vec<PathBuf>> = None;
+        let mut new_preload: Option<Vec<String>> = None;
+
+        if let (Some(sess), Some(world)) = (&mut self.script_session, &mut self.project.world) {
+            for ev in events {
+                match sess.on_event(ev, world) {
+                    ScriptApplied::None => {}
+                    ScriptApplied::Imports { local, modules } => {
+                        let mut files = vec![sess.script.clone()];
+                        files.extend(local);
+                        new_watch_files = Some(files);
+                        new_preload = Some(modules);
+                    }
+                    ScriptApplied::Sections(keys) => {
+                        dirty_sections.extend(keys);
+                        got_result = true;
+                    }
+                    ScriptApplied::Error => {
+                        got_error = true;
+                    }
+                }
+            }
+            sess.poll_floating();
+            if sess.current_run.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
+
+        if let (Some(w), Some(files)) = (&mut self.script_watcher, new_watch_files) {
+            w.set_files(files);
+        }
+        if let (Some(p), Some(mods)) = (&mut self.script_pool, new_preload) {
+            p.set_preload(mods);
+        }
+        if got_error {
+            self.script_panel_open = true;
+            self.script_tab = ScriptTab::Errors;
+        }
+        if got_result {
+            self.project.revision += 1;
+            if let Some(world) = &self.project.world {
+                self.project.mirror_center = crate::tools::mirror_center(world.bounds());
+            }
+            self.request_textures();
+            self.rebuild_atlas(ctx);
+            if !dirty_sections.is_empty() {
+                if let Some(world) = &self.project.world {
+                    let shaped = Shaped::new(world);
+                    for (chunk, quads) in mesh_keys(&shaped, &dirty_sections) {
+                        self.lod_cache.remove(&(chunk, 2));
+                        self.lod_cache.remove(&(chunk, 4));
+                        self.lod_pending.remove(&(chunk, 2));
+                        self.lod_pending.remove(&(chunk, 4));
+                        self.chunk_lod.remove(&chunk);
+                        if quads.is_empty() {
+                            self.chunks.remove(&chunk);
+                        } else {
+                            self.chunks.insert(chunk, quads);
+                        }
+                    }
+                    self.upload_chunks(dirty_sections.iter().copied());
+                }
+            }
+            if self.script_first_frame {
+                self.camera = framing(self.project.world.as_ref());
+                self.script_first_frame = false;
+            }
+            if let (Some(sess), Some(world)) = (&mut self.script_session, &self.project.world) {
+                if let Some(at) = sess.reload_at.take() {
+                    self.pending_timing = Some((at, sess.last_script_ms.unwrap_or(0.0)));
+                    ctx.request_repaint();
+                }
+                let mat = world.materialize();
+                sess.recheck(&mat, &dirty_sections);
+                let c = self.ctx.clone();
+                sess.start_floating_check(mat, Arc::new(move || c.request_repaint()));
+            }
         }
     }
 
@@ -587,6 +842,7 @@ impl CanteraApp {
             model: self.project.model.clone(),
             grid: self.project.grid.clone(),
             first_run_done: self.first_run_done,
+            python: self.python.clone(),
         }
     }
 
@@ -778,6 +1034,24 @@ impl CanteraApp {
                     }
                     if self.building_colors {
                         ui.spinner();
+                    }
+                });
+
+                ui.separator();
+                ui.heading("Python interpreter");
+                let py_label = self
+                    .python
+                    .as_deref()
+                    .map_or_else(|| "Auto-detect".to_string(), |p| p.display().to_string());
+                ui.label(format!("In use: {py_label}"));
+                ui.horizontal(|ui| {
+                    if ui.button("Browse…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().pick_file() {
+                            self.python = Some(p);
+                        }
+                    }
+                    if self.python.is_some() && ui.button("Auto-detect").clicked() {
+                        self.python = None;
                     }
                 });
             });
@@ -1056,7 +1330,8 @@ impl CanteraApp {
 
     fn pick_model(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .add_filter("Model, schematic or project", &OPEN_EXTENSIONS)
+            .add_filter("Model, schematic, script or project", &OPEN_EXTENSIONS)
+            .add_filter("Python script", &["py"])
             .add_filter("3D model", &MODEL_EXTENSIONS)
             .add_filter("Schematic", &SCHEMATIC_EXTENSIONS)
             .add_filter("cantera project", &[project_file::EXTENSION]);
@@ -1434,7 +1709,14 @@ impl CanteraApp {
                 self.chunks.insert(chunk, quads);
             }
         }
-        self.upload_chunks(dirty);
+        self.upload_chunks(dirty.iter().copied());
+        if let (Some(sess), Some(world)) = (&mut self.script_session, &self.project.world) {
+            if let Err(e) = sess.save_edits(world) {
+                sess.push_log(format!("failed to save edits: {e}"), true);
+            }
+            let mat = world.materialize();
+            sess.recheck(&mat, &dirty);
+        }
     }
 
     fn replace_window(&mut self, ctx: &egui::Context) {
@@ -1485,6 +1767,162 @@ impl CanteraApp {
         };
         let uv = Rect::from_min_max(egui::pos2(uv[0], uv[1]), egui::pos2(uv[2], uv[3]));
         ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+    }
+
+    fn script_panel(&mut self, ui: &mut egui::Ui) {
+        let mut cancel_clicked = false;
+        let mut reload_clicked = false;
+        let mut focus_pos: Option<IVec3> = None;
+
+        egui::Panel::bottom("script_panel")
+            .resizable(self.script_panel_open)
+            .default_size(if self.script_panel_open { 180.0 } else { 28.0 })
+            .show(ui, |ui| {
+                let Some(sess) = &self.script_session else {
+                    return;
+                };
+                let issues = sess.all_issues();
+                ui.horizontal(|ui| {
+                    let toggle = if self.script_panel_open { "▾" } else { "▸" };
+                    if ui.small_button(toggle).clicked() {
+                        self.script_panel_open = !self.script_panel_open;
+                    }
+                    ui.strong(file_name(&sess.script));
+                    ui.separator();
+                    if ui
+                        .selectable_label(self.script_tab == ScriptTab::Output, "Output")
+                        .clicked()
+                    {
+                        self.script_tab = ScriptTab::Output;
+                        self.script_panel_open = true;
+                    }
+                    let has_err = sess.last_error.is_some() || sess.status_error.is_some();
+                    let err_label = if has_err { "Errors (!)" } else { "Errors" };
+                    if ui
+                        .selectable_label(self.script_tab == ScriptTab::Errors, err_label)
+                        .clicked()
+                    {
+                        self.script_tab = ScriptTab::Errors;
+                        self.script_panel_open = true;
+                    }
+                    let chk_label = format!("Checks ({})", issues.len());
+                    if ui
+                        .selectable_label(self.script_tab == ScriptTab::Checks, chk_label)
+                        .clicked()
+                    {
+                        self.script_tab = ScriptTab::Checks;
+                        self.script_panel_open = true;
+                    }
+                    ui.separator();
+                    if let Some(started) = sess.run_started {
+                        let secs = started.elapsed().as_secs();
+                        ui.label(format!("Running… {secs} s"));
+                        if ui.small_button("Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    } else if ui.small_button("Reload").clicked() {
+                        reload_clicked = true;
+                    }
+                    if sess.stale {
+                        ui.colored_label(
+                            Color32::from_rgb(230, 170, 40),
+                            "Stale (last good shown)",
+                        );
+                    }
+                    if let Some(notice) = &sess.air_edits_notice {
+                        ui.colored_label(Color32::from_rgb(230, 170, 40), notice);
+                    }
+                });
+
+                if !self.script_panel_open {
+                    return;
+                }
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .stick_to_bottom(self.script_tab == ScriptTab::Output)
+                    .show(ui, |ui| match self.script_tab {
+                        ScriptTab::Output => {
+                            if sess.log.is_empty() {
+                                ui.weak("No output yet.");
+                            }
+                            for line in &sess.log {
+                                if line.is_error {
+                                    ui.colored_label(
+                                        Color32::from_rgb(220, 80, 80),
+                                        egui::RichText::new(&line.text).monospace(),
+                                    );
+                                } else {
+                                    ui.label(egui::RichText::new(&line.text).monospace());
+                                }
+                            }
+                        }
+                        ScriptTab::Errors => {
+                            if let Some(err) = &sess.status_error {
+                                ui.colored_label(
+                                    Color32::from_rgb(220, 80, 80),
+                                    egui::RichText::new(err).monospace(),
+                                );
+                            }
+                            if let Some(err) = &sess.last_error {
+                                if let Some(file) = &err.file {
+                                    let loc = match err.line {
+                                        Some(l) => format!("{}:{l}", file.display()),
+                                        None => file.display().to_string(),
+                                    };
+                                    ui.strong(loc);
+                                }
+                                ui.colored_label(
+                                    Color32::from_rgb(220, 80, 80),
+                                    egui::RichText::new(&err.message).monospace(),
+                                );
+                                if !err.traceback.is_empty() {
+                                    ui.label(egui::RichText::new(&err.traceback).monospace());
+                                }
+                            }
+                            if sess.status_error.is_none() && sess.last_error.is_none() {
+                                ui.weak("No errors.");
+                            }
+                        }
+                        ScriptTab::Checks => {
+                            if let Some(note) = &sess.floating_note {
+                                ui.weak(note);
+                            }
+                            if issues.is_empty() {
+                                ui.weak("No check issues.");
+                            }
+                            for issue in &issues {
+                                let pos_txt = match issue.pos {
+                                    Some(p) => format!("({}, {}, {})", p.x, p.y, p.z),
+                                    None => "—".to_string(),
+                                };
+                                let label = format!(
+                                    "[{}] {} — {}",
+                                    issue.kind.name(),
+                                    pos_txt,
+                                    issue.message
+                                );
+                                if ui.selectable_label(false, label).clicked() {
+                                    focus_pos = issue.pos;
+                                }
+                            }
+                        }
+                    });
+            });
+
+        if cancel_clicked {
+            if let (Some(sess), Some(pool)) = (&mut self.script_session, &mut self.script_pool) {
+                sess.cancel_run(pool);
+            }
+        }
+        if reload_clicked {
+            if let (Some(sess), Some(pool)) = (&mut self.script_session, &mut self.script_pool) {
+                sess.start_run(pool, None, Some(SystemTime::now()));
+            }
+        }
+        if let Some(pos) = focus_pos {
+            self.camera.target = pos.as_vec3() + Vec3::splat(0.5);
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -2010,6 +2448,9 @@ impl eframe::App for CanteraApp {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if self.script_session.is_some() {
+            self.script_panel(ui);
+        }
         egui::Panel::left("conversion")
             .resizable(true)
             .default_size(260.0)

@@ -22,6 +22,8 @@ pub struct Settings {
     pub model: ModelParams,
     pub grid: GridParams,
     pub first_run_done: bool,
+    /// Optional explicit Python interpreter for running cantera scripts.
+    pub python: Option<PathBuf>,
 }
 
 /// Remembers what was last written, so settings are saved as soon as they
