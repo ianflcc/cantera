@@ -12,6 +12,7 @@ use cantera_core::version::find;
 use glam::IVec3;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum IssueKind {
@@ -348,8 +349,48 @@ impl Ctx<'_> {
     }
 }
 
+impl Ctx<'_> {
+    /// The issues of the cells of section `key`, inside `clip` if given.
+    fn section(&self, key: IVec3, clip: Option<IBox>) -> Vec<Issue> {
+        let mut found = Vec::new();
+        let Some(s) = self.world.sections.get(&key) else {
+            return found;
+        };
+        let relevant = match &**s {
+            Section::Uniform(b) => self.rules.contains_key(b),
+            Section::Paletted { palette, .. } => palette.iter().any(|b| self.rules.contains_key(b)),
+        };
+        if !relevant {
+            return found;
+        }
+        let whole = IBox::of_section(key);
+        let Some(r) = clip.map_or(Some(whole), |c| whole.intersect(&c)) else {
+            return found;
+        };
+        for y in r.min.y..=r.max.y {
+            for z in r.min.z..=r.max.z {
+                for x in r.min.x..=r.max.x {
+                    let p = IVec3::new(x, y, z);
+                    if let Some(issue) = self.check(p, s.get(local(p))) {
+                        found.push(issue);
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
+fn rules(ids: impl IntoIterator<Item = BlockId>) -> FxHashMap<BlockId, Rule> {
+    ids.into_iter()
+        .filter_map(|b| rule_of(&b.name()).map(|r| (b, r)))
+        .collect()
+}
+
 impl World {
-    /// Looks for the mistakes listed in [`IssueKind`] inside `region`.
+    /// Looks for the mistakes listed in [`IssueKind`] inside `region`:
+    /// [`World::check_sections`], [`World::check_too_new`] and
+    /// [`World::check_floating`] over that region, sorted and capped.
     pub fn check(&self, region: IBox, opts: &CheckOptions) -> CheckReport {
         let mut report = CheckReport::default();
         let counts = self.counts();
@@ -359,77 +400,24 @@ impl World {
         }
         let ctx = Ctx {
             world: self,
-            rules: counts
-                .iter()
-                .filter_map(|(b, _)| rule_of(&b.name()).map(|r| (*b, r)))
-                .collect(),
+            rules: rules(counts.iter().map(|(b, _)| *b)),
             air: skip_set(&[]),
         };
         let mut issues: Vec<Issue> = Vec::new();
-
         if !ctx.rules.is_empty() {
-            let keys = self.keys_in(region);
             issues.extend(
-                keys.par_iter()
-                    .flat_map_iter(|&key| {
-                        let mut found = Vec::new();
-                        let s = &self.sections[&key];
-                        let relevant = match &**s {
-                            Section::Uniform(b) => ctx.rules.contains_key(b),
-                            Section::Paletted { palette, .. } => {
-                                palette.iter().any(|b| ctx.rules.contains_key(b))
-                            }
-                        };
-                        if !relevant {
-                            return found.into_iter();
-                        }
-                        let Some(r) = IBox::of_section(key).intersect(&region) else {
-                            return found.into_iter();
-                        };
-                        for y in r.min.y..=r.max.y {
-                            for z in r.min.z..=r.max.z {
-                                for x in r.min.x..=r.max.x {
-                                    let p = IVec3::new(x, y, z);
-                                    let id = s.get(local(p));
-                                    if let Some(issue) = ctx.check(p, id) {
-                                        found.push(issue);
-                                    }
-                                }
-                            }
-                        }
-                        found.into_iter()
-                    })
+                self.keys_in(region)
+                    .par_iter()
+                    .flat_map_iter(|&key| ctx.section(key, Some(region)))
                     .collect::<Vec<_>>(),
             );
         }
-
-        // Blocks that do not exist in the target version.
-        for (id, _) in &counts {
-            let name = id.name();
-            let Some(info) = BlockRegistry::bundled().get(&name) else {
-                continue;
-            };
-            if find(&info.added).is_ok_and(|v| v.data_version > opts.data_version) {
-                let first = self.find(region, *id).first().copied();
-                if first.is_some() {
-                    issues.push(Issue {
-                        kind: IssueKind::TooNew,
-                        pos: first,
-                        block: Some(*id),
-                        message: format!(
-                            "{} was added in Minecraft {}, after the target version",
-                            base_id(&name),
-                            info.added
-                        ),
-                    });
-                }
-            }
-        }
-
+        issues.extend(self.too_new(region, opts, &counts));
         if opts.floating {
-            match self.floating(region, opts.ground, &ctx) {
-                Ok(found) => issues.extend(found),
-                Err(note) => report.notes.push(note),
+            match self.check_floating(region, opts, &AtomicBool::new(false)) {
+                Some(Ok(found)) => issues.extend(found),
+                Some(Err(note)) => report.notes.push(note),
+                None => unreachable!("nothing cancels it"),
             }
         }
 
@@ -452,16 +440,97 @@ impl World {
         report
     }
 
-    /// Groups of solid blocks that do not touch the ground layer, even
-    /// diagonally.
-    fn floating(&self, region: IBox, ground: Option<i32>, ctx: &Ctx) -> Result<Vec<Issue>, String> {
+    /// The per-block issues (support, doors, beds, plants, fluids) of each
+    /// section in `keys`, one entry per key in the same order; a key with
+    /// no section gets none. A block's issue depends only on its section
+    /// and the 6 next to it, so after an edit re-checking the touched
+    /// sections and their neighbours brings a cache up to date.
+    pub fn check_sections(&self, keys: &[IVec3], _opts: &CheckOptions) -> Vec<(IVec3, Vec<Issue>)> {
+        let mut ids: FxHashSet<BlockId> = FxHashSet::default();
+        for &k in keys {
+            for d in [
+                IVec3::ZERO,
+                IVec3::X,
+                -IVec3::X,
+                IVec3::Y,
+                -IVec3::Y,
+                IVec3::Z,
+                -IVec3::Z,
+            ] {
+                match self.sections.get(&(k + d)).map(|s| &**s) {
+                    Some(Section::Uniform(b)) => {
+                        ids.insert(*b);
+                    }
+                    Some(Section::Paletted { palette, .. }) => ids.extend(palette),
+                    None => {}
+                }
+            }
+        }
+        let ctx = Ctx {
+            world: self,
+            rules: rules(ids),
+            air: skip_set(&[]),
+        };
+        keys.par_iter()
+            .map(|&k| (k, ctx.section(k, None)))
+            .collect()
+    }
+
+    /// The blocks that do not exist in the target version, each at the
+    /// first place it appears.
+    pub fn check_too_new(&self, opts: &CheckOptions) -> Vec<Issue> {
+        match self.bounds() {
+            Some(b) => self.too_new(b, opts, &self.counts()),
+            None => Vec::new(),
+        }
+    }
+
+    fn too_new(&self, region: IBox, opts: &CheckOptions, counts: &[(BlockId, u64)]) -> Vec<Issue> {
+        let mut issues = Vec::new();
+        for (id, _) in counts {
+            let name = id.name();
+            let Some(info) = BlockRegistry::bundled().get(&name) else {
+                continue;
+            };
+            if find(&info.added).is_ok_and(|v| v.data_version > opts.data_version) {
+                let first = self.find(region, *id).first().copied();
+                if first.is_some() {
+                    issues.push(Issue {
+                        kind: IssueKind::TooNew,
+                        pos: first,
+                        block: Some(*id),
+                        message: format!(
+                            "{} was added in Minecraft {}, after the target version",
+                            base_id(&name),
+                            info.added
+                        ),
+                    });
+                }
+            }
+        }
+        issues
+    }
+
+    /// Groups of solid blocks in `region` that do not touch the ground
+    /// layer (`opts.ground`), even diagonally. `None` once `cancel` is
+    /// set; `Err` with a note when the region is too big to flood.
+    pub fn check_floating(
+        &self,
+        region: IBox,
+        opts: &CheckOptions,
+        cancel: &AtomicBool,
+    ) -> Option<Result<Vec<Issue>, String>> {
+        let stop = || cancel.load(Ordering::Relaxed);
+        if stop() {
+            return None;
+        }
         let size = region.size();
         let (nx, ny, nz) = (size.x as usize, size.y as usize, size.z as usize);
         let cells = nx as u64 * ny as u64 * nz as u64;
         if cells > FLOAT_LIMIT {
-            return Err(format!(
+            return Some(Err(format!(
                 "floating: skipped, the region has {cells} cells (the limit is {FLOAT_LIMIT}); pass region= to check a part, or floating=False"
-            ));
+            )));
         }
         let at = |x: usize, y: usize, z: usize| (x * ny + y) * nz + z;
         let words = (cells as usize).div_ceil(64);
@@ -471,10 +540,13 @@ impl World {
         let is_solid: FxHashMap<BlockId, bool> = self
             .counts()
             .iter()
-            .map(|(b, _)| (*b, !matches!(ctx.rules.get(b), Some(Rule::Fluid))))
+            .map(|(b, _)| (*b, !matches!(rule_of(&b.name()), Some(Rule::Fluid))))
             .collect();
         let mut cell_ids = [BlockId::AIR; 4096];
         for key in self.keys_in(region) {
+            if stop() {
+                return None;
+            }
             let kind = self.read_section(key, &mut cell_ids);
             let Some(r) = IBox::of_section(key).intersect(&region) else {
                 continue;
@@ -497,7 +569,7 @@ impl World {
             }
         }
 
-        let ground_y = ground.unwrap_or_else(|| {
+        let ground_y = opts.ground.unwrap_or_else(|| {
             // The lowest solid layer of the region.
             (0..ny)
                 .find(|&y| (0..nx).any(|x| (0..nz).any(|z| get(&solid, at(x, y, z)))))
@@ -541,7 +613,12 @@ impl World {
                 }
             }
         };
+        let mut popped = 0u32;
         while let Some(i) = stack.pop() {
+            popped = popped.wrapping_add(1);
+            if popped.is_multiple_of(1 << 16) && stop() {
+                return None;
+            }
             neighbours(i as usize, &mut |n| {
                 if get(&solid, n) && !get(&reached, n) {
                     set(&mut reached, n);
@@ -554,6 +631,9 @@ impl World {
         let mut out = Vec::new();
         let mut seen = vec![0u64; words];
         for w in 0..words {
+            if w.is_multiple_of(1 << 12) && stop() {
+                return None;
+            }
             let mut loose = solid[w] & !reached[w] & !seen[w];
             while loose != 0 {
                 let start = w * 64 + loose.trailing_zeros() as usize;
@@ -595,7 +675,7 @@ impl World {
                 });
             }
         }
-        Ok(out)
+        Some(Ok(out))
     }
 }
 
