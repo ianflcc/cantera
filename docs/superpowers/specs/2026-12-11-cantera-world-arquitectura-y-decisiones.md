@@ -163,6 +163,36 @@ lo exige.
 - **W21. `Issue.block` y `World.get` usan el prefijo `minecraft:`** (igual que
   `materials()`), para que los nombres se puedan copiar de una API a otra.
 
+### Fase 7: integración con la GUI (diseño, 2026-12-11)
+
+Detalle en `2026-12-11-cantera-fase7-gui-design.md`.
+
+- **W22. La GUI se queda con su propio renderer.** La GUI nunca pasó a usar
+  `cantera-render` (su `Cargo.toml` no depende de él); W5, el mapa de crates y
+  el `CHANGELOG` de la fase 3 dicen lo contrario y se corrigen al cerrar la
+  fase 7. Su mallador tiene texturas y formas (escaleras, losas, plantas), así
+  que es mejor que los cubos de un color de `cantera-render`; la fase 7 solo
+  cambia de dónde lee los bloques.
+- **W23. Migración completa de la GUI a `World`.** Un solo documento,
+  `EditedWorld` (base `Arc<World>` + capa de ediciones dispersa por
+  secciones), para scripts y para modelos convertidos. Se descartó un modo
+  aparte solo para scripts (dos documentos y herramientas duplicadas) y
+  convertir el `World` del script a una rejilla densa (no aguanta mundos
+  grandes: una ciudad de 2000×384×2000 serían ~6 GB).
+- **W24. El script corre en un subproceso y llega en un volcado `.cworld`.**
+  Secciones crudas con paleta por nombre (W6) y un hash por sección para
+  re-mallar solo lo que cambió, sin gzip. Se descartó Python embebido en la
+  GUI (ata la GUI a una versión de Python y un script colgado o una extensión
+  que revienta la tumban) y usar `.litematic` como intercambio (el gzip pone en
+  riesgo el objetivo de < 1 s).
+- **W25. Las ediciones a mano viven en `script.edits.json`, junto al script.**
+  La GUI las aplica al recargar y al exportar, y `World.apply_edits(path)` deja
+  que `cantera run`, el MCP o un agente obtengan el mismo resultado.
+- **W26. Vigilancia de archivos por sondeo de `mtime`** (~250 ms, con
+  debounce), sin el crate `notify`: los editores en Windows guardan
+  renombrando archivos y el conjunto vigilado (el script y los `.py` locales
+  que importa) es pequeño.
+
 ### Verificación del criterio de la fase 6
 
 Una sesión headless de Claude Code (`claude -p`, v2.1.314) en una carpeta
