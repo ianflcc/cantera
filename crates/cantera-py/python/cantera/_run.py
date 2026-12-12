@@ -12,6 +12,19 @@ import time
 import traceback
 
 
+def script_traceback(script, evalue, tb):
+    """`tb` without the runner's own frames: it starts at the script (runpy
+    names its code with the path as it was given)."""
+    names = {script, os.path.abspath(script)}
+    start = tb
+    while start is not None and start.tb_frame.f_code.co_filename not in names:
+        start = start.tb_next
+    if start is None:
+        # A syntax error has no script frame, only the runner's.
+        start = None if isinstance(evalue, SyntaxError) else tb
+    return start
+
+
 def main(argv):
     if not argv:
         print("usage: python -m cantera._run script.py [args...]", file=sys.stderr)
@@ -33,17 +46,8 @@ def main(argv):
         print("cantera run: interrupted", file=sys.stderr)
         return 130
     except BaseException:
-        # Print the traceback without this runner's own frames: it starts at
-        # the script (runpy names its code with the path as it was given).
         etype, evalue, tb = sys.exc_info()
-        names = {script, os.path.abspath(script)}
-        start = tb
-        while start is not None and start.tb_frame.f_code.co_filename not in names:
-            start = start.tb_next
-        if start is None:
-            # A syntax error has no script frame, only the runner's.
-            start = None if isinstance(evalue, SyntaxError) else tb
-        traceback.print_exception(etype, evalue, start)
+        traceback.print_exception(etype, evalue, script_traceback(script, evalue, tb))
         return 1
     if output and not (os.path.exists(output) and os.path.getmtime(output) >= started - 1):
         print(
