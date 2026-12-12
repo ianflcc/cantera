@@ -6,13 +6,13 @@
 
 use crate::project_file::{self, ProjectFile};
 use cantera_core::colorgen::build_table;
-use cantera_core::export::write_file;
 use cantera_core::import;
 use cantera_core::version::{self, McVersion};
 use cantera_core::{
-    match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, EditedGrid, GridParams,
-    ModelParams, Pipeline, Report, Stage, TextureLibrary, Warning,
+    match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, GridParams, ModelParams, Pipeline,
+    Report, Stage, TextureLibrary, Warning,
 };
+use cantera_world::World;
 use glam::Vec3;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -47,9 +47,9 @@ pub enum Job {
         packs: Vec<PathBuf>,
         output: PathBuf,
     },
-    /// Writes a snapshot of the edited grid; `revision` says which state.
+    /// Writes a snapshot of the edited world; `revision` says which state.
     Export {
-        grid: EditedGrid,
+        world: World,
         mc: &'static McVersion,
         path: PathBuf,
         revision: u64,
@@ -276,13 +276,13 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             Ok(Output::ColorsBuilt(output))
         }
         Job::Export {
-            grid,
+            world,
             mc,
             path,
             revision,
         } => {
             report.progress(Stage::Export, 0, 1);
-            write_file(&grid.materialize(), mc, &path)?;
+            world.save(&path, mc, None, report)?;
             report.progress(Stage::Export, 1, 1);
             Ok(Output::Exported { path, revision })
         }
@@ -618,13 +618,14 @@ mod tests {
         let Output::Converted(c) = done(&mut w).1.unwrap() else {
             panic!("expected a conversion");
         };
-        let mut grid = EditedGrid::new(c.base.clone());
-        let gold = grid.intern("minecraft:gold_block");
-        let e = grid.plan_set(cantera_core::EditKind::Paint, &[(glam::UVec3::ZERO, gold)]);
-        grid.apply(&e);
+        let mut world = World::from_grid(&c.base, cantera_world::IVec3::ZERO);
+        world.set(
+            cantera_world::IVec3::ZERO,
+            cantera_world::BlockId::parse("minecraft:gold_block").unwrap(),
+        );
         let path = dir.path().join("out.schem");
         w.submit(Job::Export {
-            grid,
+            world,
             mc: c.mc,
             path: path.clone(),
             revision: 7,
@@ -643,13 +644,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut w = Worker::spawn(Box::new(|| {}));
         let file = ProjectFile {
-            format: 1,
-            path: "a.stl".into(),
-            model: ModelParams::default(),
-            grid: GridParams::default(),
+            format: 2,
+            source: project_file::Source::Model {
+                path: "a.stl".into(),
+                model: ModelParams::default(),
+                grid: GridParams::default(),
+            },
             active: None,
-            palette: vec!["minecraft:stone".into()],
-            cells: vec![[0, 0, 0, 0]],
+            edits: vec![(0, -3, 0, "minecraft:stone".into())],
         };
         let path = dir.path().join("p.cantera");
         w.submit(Job::SaveProject {
@@ -711,7 +713,7 @@ mod tests {
             panic!("expected a conversion");
         };
         w.submit(Job::Export {
-            grid: EditedGrid::new(c.base.clone()),
+            world: World::from_grid(&c.base, cantera_world::IVec3::ZERO),
             mc: c.mc,
             path: dir.path().join("out.txt"),
             revision: 1,

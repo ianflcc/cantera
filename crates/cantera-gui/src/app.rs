@@ -22,7 +22,7 @@ use cantera_core::{
     format_count, version, BlockFaces, FillMode, ModelParams, PaletteSource, SizeSpec, Stage, Up,
     PRESETS,
 };
-use cantera_world::IBox;
+use cantera_world::{BlockId, EditedWorld, WorldEdit};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
 use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
@@ -306,7 +306,7 @@ impl CanteraApp {
                 Err(_) => return,
             },
         };
-        let names = self.project.edited.as_ref().map_or(&[][..], |g| g.names());
+        let names = interned_names();
         let wanted: Vec<String> = table
             .blocks
             .iter()
@@ -383,7 +383,10 @@ impl CanteraApp {
         }
         match project_file::read(&path) {
             Ok(file) => {
-                self.project.load_project(&file);
+                if !self.project.load_project(&file) {
+                    self.project.error = Some("script projects are not supported yet".into());
+                    return;
+                }
                 self.project.error = None;
                 self.active = file.active;
                 self.selected = None;
@@ -400,7 +403,7 @@ impl CanteraApp {
 
     /// Saves to the project's file, or asks for one (always when `ask`).
     fn save_project(&mut self, ask: bool) {
-        if self.project.edited.is_none() || self.saving {
+        if self.project.world.is_none() || self.saving {
             return;
         }
         let path = match (&self.project_path, ask) {
@@ -453,8 +456,7 @@ impl CanteraApp {
                         self.busy = false;
                         match self.project.apply(gen, *c) {
                             Applied::Fresh => {
-                                let size = self.project.edited.as_ref().map(|g| g.size());
-                                self.camera = OrbitCamera::framing(size.unwrap_or(UVec3::ONE));
+                                self.camera = framing(self.project.world.as_ref());
                                 self.upload_original();
                                 self.request_textures();
                                 self.rebuild_atlas(ctx);
@@ -767,12 +769,12 @@ impl CanteraApp {
             return;
         };
         let mut tiles = vec![flat_tile(GRAY)];
-        let names = self.project.edited.as_ref().map_or(&[][..], |g| g.names());
+        let names = interned_names();
         let ids = table
             .blocks
             .iter()
             .map(|b| b.id.as_str())
-            .chain(names.iter().map(String::as_str));
+            .chain(names.iter().map(|n| &**n));
         for id in ids {
             match resolve(&self.faces, id, &table) {
                 (Some(f), _) => tiles.extend(block_tiles(id, f)),
@@ -796,14 +798,11 @@ impl CanteraApp {
     }
 
     fn refresh_uvs(&mut self) {
-        let (Some(atlas), Some(table), Some(grid)) =
-            (&self.atlas, &self.project.table, &self.project.edited)
-        else {
+        let (Some(atlas), Some(table)) = (&self.atlas, &self.project.table) else {
             return;
         };
         let gray = atlas.uv(&flat_tile(GRAY).0).unwrap_or([0.0; 4]);
-        self.uvs = grid
-            .names()
+        self.uvs = interned_names()
             .iter()
             .map(|name| {
                 let (faces, rgb) = resolve(&self.faces, name, table);
@@ -826,7 +825,7 @@ impl CanteraApp {
 
     /// Meshes the whole grid on a thread; the result replaces every chunk.
     fn remesh_all(&mut self) {
-        let Some(grid) = self.project.edited.clone() else {
+        let Some(grid) = self.project.world.clone() else {
             return;
         };
         self.mesh_gen += 1;
@@ -848,8 +847,8 @@ impl CanteraApp {
     }
 
     fn upload_all(&mut self) {
-        let names = self.project.edited.as_ref().map_or(0, |g| g.names().len());
-        if self.uvs.len() < names {
+        // A block interned since the last refresh has no UVs yet.
+        if BlockId::from_index(self.uvs.len() as u32).is_some() {
             self.refresh_uvs();
         }
         let Some(rs) = &self.render else {
@@ -883,7 +882,7 @@ impl CanteraApp {
                 if ui.button("Open… (Ctrl+O)").clicked() {
                     self.pick_model();
                 }
-                let can_save = self.project.edited.is_some() && !self.saving;
+                let can_save = self.project.world.is_some() && !self.saving;
                 if ui
                     .add_enabled(can_save, egui::Button::new("Save project (Ctrl+S)"))
                     .clicked()
@@ -896,7 +895,7 @@ impl CanteraApp {
                 {
                     self.save_project(true);
                 }
-                let can_export = self.project.edited.is_some() && !self.exporting;
+                let can_export = self.project.world.is_some() && !self.exporting;
                 if ui
                     .add_enabled(can_export, egui::Button::new("Export… (Ctrl+E)"))
                     .clicked()
@@ -989,8 +988,8 @@ impl CanteraApp {
     }
 
     fn frame(&mut self) {
-        if let Some(g) = &self.project.edited {
-            self.camera = OrbitCamera::framing(g.size());
+        if self.project.world.is_some() {
+            self.camera = framing(self.project.world.as_ref());
         }
     }
 
@@ -1188,7 +1187,7 @@ impl CanteraApp {
 
     fn materials_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Materials");
-        if self.project.edited.is_none() {
+        if self.project.world.is_none() {
             ui.weak("Nothing converted yet");
             return;
         }
@@ -1281,28 +1280,28 @@ impl CanteraApp {
     }
 
     fn block_ref(&self, id: &str) -> Option<u32> {
-        let grid = self.project.edited.as_ref()?;
-        grid.names().iter().position(|n| n == id).map(|i| i as u32)
+        self.project.world.as_ref()?;
+        Some(BlockId::intern(id).index())
     }
 
     /// Re-meshes only the chunks around `cells` (after an edit).
-    fn remesh_cells(&mut self, cells: &[UVec3]) {
+    fn remesh_cells(&mut self, cells: &[IVec3]) {
         if cells.is_empty() {
             return;
         }
-        let names = self.project.edited.as_ref().map_or(0, |g| g.names().len());
-        if self.uvs.len() < names {
+        // A block interned since the last refresh has no UVs yet.
+        if BlockId::from_index(self.uvs.len() as u32).is_some() {
             self.refresh_uvs();
         }
         if self.meshing || remesh_is_big(cells.len()) {
             self.remesh_all();
             return;
         }
-        let Some(grid) = &self.project.edited else {
+        let Some(grid) = &self.project.world else {
             return;
         };
         let shaped = Shaped::new(grid);
-        let dirty = dirty_chunks(cells.iter().map(|c| c.as_ivec3()));
+        let dirty = dirty_chunks(cells.iter().copied());
         for (chunk, quads) in mesh_keys(&shaped, &dirty) {
             if quads.is_empty() {
                 self.chunks.remove(&chunk);
@@ -1352,12 +1351,10 @@ impl CanteraApp {
 
     /// Top face of a block, from the atlas.
     fn paint_swatch(&self, ui: &egui::Ui, rect: Rect, id: &str) {
-        let (Some(tex), Some(grid)) = (&self.atlas_texture, &self.project.edited) else {
+        let Some(tex) = &self.atlas_texture else {
             return;
         };
-        let Some(r) = grid.names().iter().position(|n| n == id) else {
-            return;
-        };
+        let r = BlockId::intern(id).index() as usize;
         let Some(uv) = self.uvs.get(r).map(|f| f[2]) else {
             return;
         };
@@ -1367,8 +1364,8 @@ impl CanteraApp {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if let Some(g) = &self.project.edited {
-                let s = g.size();
+            if let Some(b) = self.project.world.as_ref().and_then(EditedWorld::bounds) {
+                let s = b.max - b.min + IVec3::ONE;
                 ui.label(format!(
                     "{}×{}×{} · {} blocks",
                     s.x, s.y, s.z, self.project.total
@@ -1402,7 +1399,7 @@ impl CanteraApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        self.project.edited.is_some() && !self.exporting,
+                        self.project.world.is_some() && !self.exporting,
                         egui::Button::new("Export…"),
                     )
                     .clicked()
@@ -1489,9 +1486,9 @@ impl CanteraApp {
     }
 
     fn selection_row(&mut self, ui: &mut egui::Ui) {
-        let Some(size) = self.project.edited.as_ref().map(|g| g.size()) else {
+        if self.project.world.is_none() {
             return;
-        };
+        }
         let Some(mut sel) = self.selection else {
             ui.weak(if self.selecting {
                 "Click the opposite corner"
@@ -1507,11 +1504,7 @@ impl CanteraApp {
                 ui.label(label);
                 for (axis, name) in [(0, "x"), (1, "y"), (2, "z")] {
                     let mut v = corner[axis];
-                    let limit = size[axis].saturating_sub(1);
-                    if ui
-                        .add(egui::DragValue::new(&mut v).range(0..=limit).prefix(name))
-                        .changed()
-                    {
+                    if ui.add(egui::DragValue::new(&mut v).prefix(name)).changed() {
                         corner[axis] = v;
                     }
                 }
@@ -1519,11 +1512,11 @@ impl CanteraApp {
             ui.weak(format!("{} cells", sel.len()));
         });
         ui.horizontal_wrapped(|ui| {
-            let (active, grid) = (self.active.clone(), self.project.edited.as_mut());
+            let (active, grid) = (self.active.clone(), self.project.world.as_ref());
             let Some(grid) = grid else {
                 return;
             };
-            let block = active.as_deref().map(|id| grid.intern(id));
+            let block = active.as_deref().map(BlockId::intern);
             if ui
                 .add_enabled(block.is_some(), egui::Button::new("Fill"))
                 .on_hover_text("Every cell of the region becomes the active block")
@@ -1536,7 +1529,7 @@ impl CanteraApp {
                 .on_hover_text("Every cell of the region becomes air")
                 .clicked()
             {
-                edit = Some(fill_selection(sel, 0, grid));
+                edit = Some(fill_selection(sel, BlockId::AIR, grid));
             }
             if ui
                 .button("Hollow")
@@ -1545,7 +1538,7 @@ impl CanteraApp {
             {
                 edit = Some(hollow_selection(sel, grid));
             }
-            let from = self.selected.as_deref().map(|id| grid.intern(id));
+            let from = self.selected.as_deref().map(BlockId::intern);
             if ui
                 .add_enabled(
                     from.is_some() && block.is_some(),
@@ -1574,17 +1567,17 @@ impl CanteraApp {
         }
     }
 
-    fn apply_edit(&mut self, e: cantera_core::Edit) {
+    fn apply_edit(&mut self, e: WorldEdit) {
         let cells = self.project.edit(e);
         self.remesh_cells(&cells);
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
-        if self.project.edited.is_some() {
+        if self.project.world.is_some() {
             self.toolbar(ui);
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        if self.project.edited.is_none() {
+        if self.project.world.is_none() {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -1619,9 +1612,8 @@ impl CanteraApp {
                 1.0 - (pos.y - rect.min.y) / rect.height() * 2.0,
             );
             let (origin, dir) = self.camera.ray(ndc, aspect);
-            let grid = self.project.edited.as_ref()?;
-            let bounds = IBox::new(IVec3::ZERO, grid.size().as_ivec3() - IVec3::ONE);
-            pick(grid, bounds, origin, dir)
+            let world = self.project.world.as_ref()?;
+            pick(world, world.bounds()?, origin, dir)
         });
         if response.clicked() && self.tool != Tool::Orbit {
             if let Some(hit) = hover {
@@ -1637,17 +1629,13 @@ impl CanteraApp {
                 show_overlay: self.show_original,
             },
         ));
-        let size = self.project.edited.as_ref().map(|g| g.size());
-        if let Some((hit, size)) = hover.zip(size) {
-            let symmetry = self.tool_options.symmetry;
-            for cell in outline_cells(self.tool, hit, size, symmetry) {
+        if let Some(hit) = hover {
+            let (center, symmetry) = (self.project.mirror_center, self.tool_options.symmetry);
+            for cell in outline_cells(self.tool, hit, center, symmetry) {
                 paint_box_outline(ui.painter(), rect, view_proj, cell, cell, HOVER_COLOR);
             }
         }
-        if let Some(sel) = self
-            .selection
-            .and_then(|s| s.clamped(size.unwrap_or_default()))
-        {
+        if let Some(sel) = self.selection {
             paint_box_outline(
                 ui.painter(),
                 rect,
@@ -1663,30 +1651,31 @@ impl CanteraApp {
         if self.tool == Tool::Select {
             if self.selecting {
                 if let Some(sel) = self.selection.as_mut() {
-                    sel.b = hit.cell.as_uvec3();
+                    sel.b = hit.cell;
                 }
             } else {
                 self.selection = Some(Selection {
-                    a: hit.cell.as_uvec3(),
-                    b: hit.cell.as_uvec3(),
+                    a: hit.cell,
+                    b: hit.cell,
                 });
             }
             self.selecting = !self.selecting;
             return;
         }
-        let Some(grid) = self.project.edited.as_mut() else {
+        let Some(world) = self.project.world.as_ref() else {
             return;
         };
-        let active = self.active.as_deref().map_or(0, |id| grid.intern(id));
-        match apply_tool(self.tool, hit, active, grid, &self.tool_options) {
+        let active = self.active.as_deref().map_or(BlockId::AIR, BlockId::intern);
+        let center = self.project.mirror_center;
+        match apply_tool(self.tool, hit, active, world, &self.tool_options, center) {
             ToolAction::Nothing => {}
             ToolAction::Edit(e) => {
                 let cells = self.project.edit(e);
                 self.remesh_cells(&cells);
             }
-            ToolAction::SetActive(r) => {
-                if r != 0 {
-                    self.active = Some(grid.names()[r as usize].clone());
+            ToolAction::SetActive(b) => {
+                if !b.is_air() {
+                    self.active = Some(b.name().to_string());
                 }
             }
         }
@@ -1835,7 +1824,7 @@ impl CanteraApp {
             self.save_project(false);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&export))
-            && self.project.edited.is_some()
+            && self.project.world.is_some()
             && !self.exporting
         {
             self.export_dialog();
@@ -1924,6 +1913,24 @@ impl eframe::App for CanteraApp {
 const HOVER_COLOR: Color32 = Color32::from_rgb(255, 220, 40);
 const SELECTION_COLOR: Color32 = Color32::from_rgb(70, 170, 255);
 
+/// Every block name interned so far, indexed by `BlockId::index`.
+fn interned_names() -> Vec<std::sync::Arc<str>> {
+    (0..)
+        .map_while(BlockId::from_index)
+        .map(BlockId::name)
+        .collect()
+}
+
+/// Looks at the whole world, or at a small empty space when there is none.
+fn framing(world: Option<&EditedWorld>) -> OrbitCamera {
+    let Some(b) = world.and_then(EditedWorld::bounds) else {
+        return OrbitCamera::framing(UVec3::ONE);
+    };
+    let mut camera = OrbitCamera::framing((b.max - b.min + IVec3::ONE).as_uvec3());
+    camera.target += b.min.as_vec3();
+    camera
+}
+
 fn brush_label(radius: u32) -> String {
     let n = radius * 2 + 1;
     format!("{n}×{n}×{n}")
@@ -1935,8 +1942,8 @@ fn paint_box_outline(
     painter: &egui::Painter,
     rect: Rect,
     view_proj: Mat4,
-    lo: UVec3,
-    hi: UVec3,
+    lo: IVec3,
+    hi: IVec3,
     color: Color32,
 ) {
     let to_screen = |p: Vec3| {
@@ -1949,7 +1956,7 @@ fn paint_box_outline(
             )
         })
     };
-    let (base, span) = (lo.as_vec3(), (hi - lo + UVec3::ONE).as_vec3());
+    let (base, span) = (lo.as_vec3(), (hi - lo + IVec3::ONE).as_vec3());
     let corner = |i: u32| {
         base + span * Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32)
     };

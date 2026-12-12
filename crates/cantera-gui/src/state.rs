@@ -1,14 +1,16 @@
-//! What the user is working on: the requested settings, the shown grid with
+//! What the user is working on: the requested settings, the shown world with
 //! its edits and history, and the messages to show. No egui here.
 
 use crate::jobs::{Converted, Job};
-use crate::project_file::ProjectFile;
+use crate::project_file::{ProjectFile, Source};
+use crate::tools;
 use cantera_core::version::McVersion;
-use cantera_core::{
-    format_count, BlockTable, CanteraError, Edit, EditStack, EditedGrid, GridParams, ModelParams,
-    Warning,
+use cantera_core::{format_count, BlockTable, CanteraError, GridParams, ModelParams, Warning};
+use cantera_world::{
+    BlockId, EditKind, EditedWorld, IVec3, World, WorldChange, WorldEdit, WorldEditStack,
 };
 use glam::{UVec3, Vec3};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,8 +39,11 @@ pub struct Project {
     pub model: ModelParams,
     pub grid: GridParams,
     /// The shown result.
-    pub edited: Option<EditedGrid>,
-    pub history: EditStack,
+    pub world: Option<EditedWorld>,
+    pub history: WorldEditStack,
+    /// Centre the symmetry tools mirror about: the middle of the build
+    /// when it was loaded, so edits do not move it.
+    pub mirror_center: Vec3,
     pub mc: Option<&'static McVersion>,
     pub table: Option<Arc<BlockTable>>,
     pub warnings: Vec<Warning>,
@@ -49,7 +54,7 @@ pub struct Project {
     pub unsaved: bool,
     /// Bumped whenever the shown blocks change (edit, undo, redo, new grid).
     pub revision: u64,
-    /// Non-air blocks of the shown grid, most used first; see
+    /// Non-air blocks of the shown world, most used first; see
     /// [`Project::refresh_counts`].
     pub counts: Arc<Vec<(String, u64)>>,
     /// Sum of `counts`.
@@ -59,7 +64,7 @@ pub struct Project {
     /// The model's triangles in grid coordinates, for the overlay.
     pub original: Option<Arc<Vec<[Vec3; 3]>>>,
     /// Edits of a loaded project, put back when its model arrives.
-    pending_edits: Option<Vec<(UVec3, String)>>,
+    pending_edits: Option<Vec<(IVec3, String)>>,
 }
 
 impl Project {
@@ -68,8 +73,9 @@ impl Project {
             path: None,
             model,
             grid,
-            edited: None,
-            history: EditStack::new(EditStack::DEFAULT_LIMIT),
+            world: None,
+            history: WorldEditStack::new(WorldEditStack::DEFAULT_LIMIT),
+            mirror_center: Vec3::ZERO,
             mc: None,
             table: None,
             warnings: Vec::new(),
@@ -89,46 +95,57 @@ impl Project {
 
     /// The project as a file; `None` until a model is shown.
     pub fn to_file(&self, active: Option<String>) -> Option<ProjectFile> {
-        Some(ProjectFile::new(
-            self.path.clone()?,
-            self.model.clone(),
-            self.grid.clone(),
-            active,
-            self.edited.as_ref()?,
-        ))
+        let source = Source::Model {
+            path: self.path.clone()?,
+            model: self.model.clone(),
+            grid: self.grid.clone(),
+        };
+        Some(ProjectFile::new(source, active, self.world.as_ref()?))
     }
 
     /// Takes the settings of a saved project. Its edits go back on the
-    /// grid that the next conversion of its model produces (the caller
-    /// starts that conversion).
-    pub fn load_project(&mut self, file: &ProjectFile) {
-        self.path = Some(file.path.clone());
-        self.model = file.model.clone();
-        self.grid = file.grid.clone();
-        self.pending_edits = Some(file.edits().map(|(p, id)| (p, id.to_string())).collect());
+    /// world that the next conversion of its model produces (the caller
+    /// starts that conversion). `false` for a script project, which this
+    /// window cannot open yet.
+    pub fn load_project(&mut self, file: &ProjectFile) -> bool {
+        let Source::Model { path, model, grid } = &file.source else {
+            return false;
+        };
+        self.path = Some(path.clone());
+        self.model = model.clone();
+        self.grid = grid.clone();
+        self.pending_edits = Some(
+            file.edits
+                .iter()
+                .map(|(x, y, z, id)| (IVec3::new(*x, *y, *z), id.clone()))
+                .collect(),
+        );
         // Whatever is shown now is replaced, never rebased.
         self.geometry = None;
         self.history.clear();
+        true
     }
 
-    /// Recounts the blocks when the grid changed since the last call; a
-    /// full pass over the grid, so it must not run every frame.
+    /// Recounts the blocks when the world changed since the last call; a
+    /// pass over the edited sections, so it must not run every frame.
     pub fn refresh_counts(&mut self) {
         if self.counts_revision == Some(self.revision) {
             return;
         }
-        let counts = self
-            .edited
-            .as_ref()
-            .map_or_else(Vec::new, EditedGrid::counts);
+        let counts: Vec<(String, u64)> = self.world.as_ref().map_or_else(Vec::new, |w| {
+            w.counts()
+                .into_iter()
+                .map(|(id, n)| (id.name().to_string(), n))
+                .collect()
+        });
         self.total = counts.iter().map(|c| c.1).sum();
         self.counts = Arc::new(counts);
         self.counts_revision = Some(self.revision);
     }
 
-    /// Edits that would be lost by replacing the shown grid.
+    /// Edits that would be lost by replacing the shown world.
     pub fn edit_count(&self) -> usize {
-        let cells = self.edited.as_ref().map_or(0, EditedGrid::overlay_len);
+        let cells = self.world.as_ref().map_or(0, EditedWorld::edit_count);
         if cells == 0 {
             0
         } else {
@@ -162,38 +179,49 @@ impl Project {
             model: c.model,
             size: c.base.size,
         };
+        let base = Arc::new(World::from_grid(&c.base, IVec3::ZERO));
         if self.geometry.as_ref() == Some(&geometry) {
-            if let Some(edited) = self.edited.as_mut() {
-                if edited.rebase(c.base.clone()) {
-                    for id in edited.overlay_blocks() {
-                        if id != "minecraft:air" && !c.palette_ids.iter().any(|p| p == id) {
-                            self.notices.push(format!(
-                                "edited block {id} is not in the current palette; kept as is"
-                            ));
-                        }
+            if let Some(world) = self.world.as_mut() {
+                world.rebase(base);
+                let edited: BTreeSet<Arc<str>> =
+                    world.edits().into_iter().map(|(_, id)| id.name()).collect();
+                for id in edited {
+                    if &*id != "minecraft:air" && !c.palette_ids.iter().any(|p| **p == *id) {
+                        self.notices.push(format!(
+                            "edited block {id} is not in the current palette; kept as is"
+                        ));
                     }
-                    return Applied::Rebased;
                 }
+                self.mirror_center = tools::mirror_center(world.bounds());
+                return Applied::Rebased;
             }
         }
-        let mut edited = EditedGrid::new(c.base);
+        let mut world = EditedWorld::new(base);
         if let Some(edits) = self.pending_edits.take() {
-            let set = edited.restore_overlay(edits.iter().map(|(p, id)| (*p, id.as_str())));
-            if set < edits.len() {
-                self.notices.push(format!(
-                    "{} saved edits fell outside the model and were skipped",
-                    edits.len() - set
-                ));
-            }
+            // Put back as the file says, even where the base already shows
+            // the same block, so a later palette change keeps them.
+            let e = WorldEdit {
+                kind: EditKind::Paint,
+                changes: edits
+                    .iter()
+                    .map(|(pos, id)| WorldChange::Cell {
+                        pos: *pos,
+                        before: None,
+                        after: BlockId::intern(id),
+                    })
+                    .collect(),
+            };
+            world.apply(&e);
         }
-        self.edited = Some(edited);
+        self.mirror_center = tools::mirror_center(world.bounds());
+        self.world = Some(world);
         self.history.clear();
         self.unsaved = false;
         self.geometry = Some(geometry);
         Applied::Fresh
     }
 
-    /// Shows a failed conversion; the last grid stays on screen.
+    /// Shows a failed conversion; the last world stays on screen.
     pub fn fail(&mut self, e: &CanteraError) {
         if let Some(msg) = error_message(e) {
             self.error = Some(msg);
@@ -201,15 +229,15 @@ impl Project {
     }
 
     /// Applies and records an edit; returns the cells it changed.
-    pub fn edit(&mut self, e: Edit) -> Vec<UVec3> {
-        let Some(grid) = self.edited.as_mut() else {
+    pub fn edit(&mut self, e: WorldEdit) -> Vec<IVec3> {
+        let Some(world) = self.world.as_mut() else {
             return Vec::new();
         };
-        let cells: Vec<UVec3> = e.changes.iter().map(|c| c.pos).collect();
+        let cells = changed_cells(&e);
         if cells.is_empty() {
             return cells;
         }
-        if self.history.push(grid, e) {
+        if self.history.push(world, e) {
             self.notices.push(
                 "the oldest edits left the undo history (memory limit); they stay applied".into(),
             );
@@ -219,34 +247,34 @@ impl Project {
         cells
     }
 
-    pub fn undo(&mut self) -> Vec<UVec3> {
-        let (Some(grid), Some(e)) = (self.edited.as_mut(), self.history.next_undo()) else {
+    pub fn undo(&mut self) -> Vec<IVec3> {
+        let (Some(world), Some(e)) = (self.world.as_mut(), self.history.next_undo()) else {
             return Vec::new();
         };
-        let cells = e.changes.iter().map(|c| c.pos).collect();
-        self.history.undo(grid);
+        let cells = changed_cells(e);
+        self.history.undo(world);
         self.unsaved = true;
         self.revision += 1;
         cells
     }
 
-    pub fn redo(&mut self) -> Vec<UVec3> {
-        let (Some(grid), Some(e)) = (self.edited.as_mut(), self.history.next_redo()) else {
+    pub fn redo(&mut self) -> Vec<IVec3> {
+        let (Some(world), Some(e)) = (self.world.as_mut(), self.history.next_redo()) else {
             return Vec::new();
         };
-        let cells = e.changes.iter().map(|c| c.pos).collect();
-        self.history.redo(grid);
+        let cells = changed_cells(e);
+        self.history.redo(world);
         self.unsaved = true;
         self.revision += 1;
         cells
     }
 
     /// Every cell showing `from` becomes `to`, as one undoable edit.
-    pub fn replace(&mut self, from: &str, to: &str) -> Vec<UVec3> {
-        let Some(grid) = self.edited.as_mut() else {
+    pub fn replace(&mut self, from: &str, to: &str) -> Vec<IVec3> {
+        let Some(world) = self.world.as_ref() else {
             return Vec::new();
         };
-        let e = grid.plan_replace(from, to);
+        let e = world.plan_replace(None, BlockId::intern(from), BlockId::intern(to));
         self.edit(e)
     }
 
@@ -263,16 +291,16 @@ impl Project {
         changed
     }
 
-    /// The job that writes the shown grid; the format comes from the
-    /// extension. The grid is snapshotted (cheap), so editing can go on.
+    /// The job that writes the shown world; the format comes from the
+    /// extension. The world is materialized first, so editing can go on.
     pub fn export_job(&self, path: PathBuf) -> cantera_core::Result<Job> {
-        let (Some(grid), Some(mc)) = (self.edited.as_ref(), self.mc) else {
+        let (Some(world), Some(mc)) = (self.world.as_ref(), self.mc) else {
             return Err(CanteraError::Io(std::io::Error::other(
                 "nothing to export yet; open a model first",
             )));
         };
         Ok(Job::Export {
-            grid: grid.clone(),
+            world: world.materialize(),
             mc,
             path,
             revision: self.revision,
@@ -300,6 +328,26 @@ impl Project {
             self.unsaved = false;
         }
     }
+}
+
+/// Every cell an edit touches, boxes expanded.
+fn changed_cells(e: &WorldEdit) -> Vec<IVec3> {
+    let mut cells = Vec::new();
+    for c in &e.changes {
+        match c {
+            WorldChange::Cell { pos, .. } => cells.push(*pos),
+            WorldChange::Box { region, .. } => {
+                for y in region.min.y..=region.max.y {
+                    for z in region.min.z..=region.max.z {
+                        for x in region.min.x..=region.max.x {
+                            cells.push(IVec3::new(x, y, z));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cells
 }
 
 /// Text for the error strip; `None` for superseded (cancelled) work. CLI
@@ -359,10 +407,8 @@ pub fn materials_text(counts: &[(String, u64)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cantera_core::{version, BlockGrid, EditKind, SizeSpec};
-    use serde::Deserialize;
-    use std::collections::HashMap;
-    use std::io::Read;
+    use cantera_core::{version, BlockGrid, SizeSpec};
+    use cantera_world::Template;
 
     const STONE: &str = "minecraft:stone";
     const OAK: &str = "minecraft:oak_planks";
@@ -417,27 +463,30 @@ mod tests {
         p
     }
 
-    fn paint(p: &mut Project, cell: UVec3, id: &str) -> Vec<UVec3> {
-        let g = p.edited.as_mut().unwrap();
-        let r = g.intern(id);
-        let e = g.plan_set(EditKind::Paint, &[(cell, r)]);
+    fn paint(p: &mut Project, cell: IVec3, id: &str) -> Vec<IVec3> {
+        let w = p.world.as_ref().unwrap();
+        let e = w.plan_set(EditKind::Paint, &[(cell, BlockId::intern(id))]);
         p.edit(e)
     }
 
-    fn name_at(p: &Project, cell: UVec3) -> String {
-        let g = p.edited.as_ref().unwrap();
-        g.names()[g.cell(cell) as usize].clone()
+    fn name_at(p: &Project, cell: IVec3) -> String {
+        p.world.as_ref().unwrap().get(cell).name().to_string()
+    }
+
+    fn counts(p: &mut Project) -> Vec<(String, u64)> {
+        p.refresh_counts();
+        p.counts.to_vec()
     }
 
     #[test]
     fn palette_change_keeps_edits() {
         let mut p = project_with(solid(2, STONE));
-        paint(&mut p, UVec3::ZERO, DIRT);
+        paint(&mut p, IVec3::ZERO, DIRT);
         assert!(p.unsaved);
         let applied = p.apply(2, converted("a.stl", 4, solid(2, OAK), &[OAK, DIRT]));
         assert!(matches!(applied, Applied::Rebased));
-        assert_eq!(name_at(&p, UVec3::ZERO), DIRT);
-        assert_eq!(name_at(&p, UVec3::ONE), OAK);
+        assert_eq!(name_at(&p, IVec3::ZERO), DIRT);
+        assert_eq!(name_at(&p, IVec3::ONE), OAK);
         assert_eq!(p.history.len(), 1);
         assert!(p.notices.is_empty());
     }
@@ -447,13 +496,13 @@ mod tests {
         let mut p = project_with(solid(2, STONE));
         let a = Path::new("a.stl");
         assert_eq!(p.discards_edits(a, &model(8)), None, "no edits yet");
-        paint(&mut p, UVec3::ZERO, DIRT);
+        paint(&mut p, IVec3::ZERO, DIRT);
         assert_eq!(p.discards_edits(a, &model(4)), None);
         assert_eq!(p.discards_edits(a, &model(8)), Some(1));
         assert_eq!(p.discards_edits(Path::new("b.stl"), &model(4)), Some(1));
         let applied = p.apply(2, converted("a.stl", 8, solid(4, STONE), &[STONE]));
         assert!(matches!(applied, Applied::Fresh));
-        assert_eq!(p.edited.as_ref().unwrap().overlay_len(), 0);
+        assert_eq!(p.world.as_ref().unwrap().edit_count(), 0);
         assert!(p.history.is_empty());
         assert!(!p.unsaved);
     }
@@ -464,7 +513,7 @@ mod tests {
         p.apply(5, converted("a.stl", 4, solid(2, STONE), &[STONE]));
         let applied = p.apply(4, converted("a.stl", 4, solid(2, OAK), &[OAK]));
         assert!(matches!(applied, Applied::Ignored));
-        assert_eq!(name_at(&p, UVec3::ZERO), STONE);
+        assert_eq!(name_at(&p, IVec3::ZERO), STONE);
     }
 
     #[test]
@@ -472,7 +521,7 @@ mod tests {
         let mut p = project_with(solid(2, STONE));
         p.fail(&CanteraError::TooLarge { cells: 5, limit: 4 });
         assert!(p.error.is_some());
-        assert_eq!(name_at(&p, UVec3::ZERO), STONE);
+        assert_eq!(name_at(&p, IVec3::ZERO), STONE);
         p.error = None;
         p.fail(&CanteraError::Cancelled);
         assert!(p.error.is_none());
@@ -489,19 +538,19 @@ mod tests {
     #[test]
     fn undo_and_redo_return_changed_cells() {
         let mut p = project_with(solid(2, STONE));
-        let cells = paint(&mut p, UVec3::ONE, DIRT);
-        assert_eq!(cells, [UVec3::ONE]);
-        assert_eq!(p.undo(), [UVec3::ONE]);
-        assert_eq!(name_at(&p, UVec3::ONE), STONE);
-        assert_eq!(p.redo(), [UVec3::ONE]);
-        assert_eq!(name_at(&p, UVec3::ONE), DIRT);
+        let cells = paint(&mut p, IVec3::ONE, DIRT);
+        assert_eq!(cells, [IVec3::ONE]);
+        assert_eq!(p.undo(), [IVec3::ONE]);
+        assert_eq!(name_at(&p, IVec3::ONE), STONE);
+        assert_eq!(p.redo(), [IVec3::ONE]);
+        assert_eq!(name_at(&p, IVec3::ONE), DIRT);
         assert!(p.redo().is_empty());
     }
 
     #[test]
     fn edited_block_outside_palette_gets_notice() {
         let mut p = project_with(solid(2, STONE));
-        paint(&mut p, UVec3::ZERO, GOLD);
+        paint(&mut p, IVec3::ZERO, GOLD);
         p.apply(2, converted("a.stl", 4, solid(2, STONE), &[STONE]));
         assert_eq!(
             p.notices,
@@ -514,16 +563,10 @@ mod tests {
         let mut p = project_with(solid(3, STONE));
         let cells = p.replace(STONE, DIRT);
         assert_eq!(cells.len(), 27);
-        assert_eq!(
-            p.edited.as_ref().unwrap().counts(),
-            [(DIRT.to_string(), 27)]
-        );
+        assert_eq!(counts(&mut p), [(DIRT.to_string(), 27)]);
         assert_eq!(p.history.len(), 1);
         p.undo();
-        assert_eq!(
-            p.edited.as_ref().unwrap().counts(),
-            [(STONE.to_string(), 27)]
-        );
+        assert_eq!(counts(&mut p), [(STONE.to_string(), 27)]);
     }
 
     #[test]
@@ -586,104 +629,9 @@ mod tests {
         );
     }
 
-    fn ungzip(path: &Path) -> Vec<u8> {
-        let mut out = Vec::new();
-        flate2::read::MultiGzDecoder::new(std::fs::File::open(path).unwrap())
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Schem {
-        width: i16,
-        height: i16,
-        length: i16,
-        palette: HashMap<String, i32>,
-        block_data: fastnbt::ByteArray,
-    }
-
-    fn schem_names(path: &Path) -> (UVec3, Vec<String>) {
-        let s: Schem = fastnbt::from_bytes(&ungzip(path)).unwrap();
-        let mut by_index = HashMap::new();
-        for (name, i) in &s.palette {
-            by_index.insert(*i as u32, name.clone());
-        }
-        let mut names = Vec::new();
-        let (mut value, mut shift) = (0u32, 0);
-        for &b in s.block_data.iter() {
-            let b = b as u8;
-            value |= ((b & 0x7f) as u32) << shift;
-            if b & 0x80 == 0 {
-                names.push(by_index[&value].clone());
-                value = 0;
-                shift = 0;
-            } else {
-                shift += 7;
-            }
-        }
-        let size = UVec3::new(s.width as u32, s.height as u32, s.length as u32);
-        (size, names)
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Lite {
-        regions: HashMap<String, Region>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Region {
-        size: Xyz,
-        block_state_palette: Vec<State>,
-        block_states: fastnbt::LongArray,
-    }
-
-    #[derive(Deserialize)]
-    struct Xyz {
-        x: i32,
-        y: i32,
-        z: i32,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct State {
-        name: String,
-    }
-
-    fn litematic_names(path: &Path) -> (UVec3, Vec<String>) {
-        let lite: Lite = fastnbt::from_bytes(&ungzip(path)).unwrap();
-        let region = lite.regions.into_values().next().unwrap();
-        let size = UVec3::new(
-            region.size.x as u32,
-            region.size.y as u32,
-            region.size.z as u32,
-        );
-        let count = (size.x * size.y * size.z) as usize;
-        let len = region.block_state_palette.len();
-        let bits = (usize::BITS - len.saturating_sub(1).leading_zeros()).max(2) as u64;
-        let mask = (1u64 << bits) - 1;
-        let longs: Vec<u64> = region.block_states.iter().map(|&l| l as u64).collect();
-        let names = (0..count as u64)
-            .map(|i| {
-                let start = i * bits;
-                let (lo, off) = ((start / 64) as usize, start % 64);
-                let mut v = longs[lo] >> off;
-                if off + bits > 64 {
-                    v |= longs[lo + 1] << (64 - off);
-                }
-                region.block_state_palette[(v & mask) as usize].name.clone()
-            })
-            .collect();
-        (size, names)
-    }
-
     fn export_to(p: &Project, path: &Path) {
         let Job::Export {
-            grid,
+            world,
             mc,
             path: out,
             ..
@@ -691,51 +639,55 @@ mod tests {
         else {
             unreachable!()
         };
-        cantera_core::export::write_file(&grid.materialize(), mc, &out).unwrap();
+        world
+            .save(&out, mc, None, &cantera_core::report::NoReport)
+            .unwrap();
     }
 
     #[test]
     fn export_matches_materialize() {
         let mut p = project_with(solid(3, STONE));
-        let g = p.edited.as_mut().unwrap();
-        let e = g.plan_set(EditKind::Remove, &[(UVec3::ZERO, 0)]);
+        let w = p.world.as_ref().unwrap();
+        let e = w.plan_set(EditKind::Remove, &[(IVec3::ZERO, BlockId::AIR)]);
         p.edit(e);
-        paint(&mut p, UVec3::ONE, GOLD);
-        let m = p.edited.as_ref().unwrap().materialize();
-        let expected: Vec<String> = m
-            .cells
-            .iter()
-            .map(|&c| m.palette[c as usize].clone())
-            .collect();
-        assert!(expected.contains(&GOLD.to_string()));
+        paint(&mut p, IVec3::ONE, GOLD);
+        let m = p.world.as_ref().unwrap().materialize();
+        assert!(m.counts().iter().any(|(id, _)| &*id.name() == GOLD));
 
         let dir = tempfile::tempdir().unwrap();
-        let schem = dir.path().join("out.schem");
-        export_to(&p, &schem);
-        assert_eq!(schem_names(&schem), (m.size, expected.clone()));
-
-        let lite = dir.path().join("out.litematic");
-        export_to(&p, &lite);
-        assert_eq!(litematic_names(&lite), (m.size, expected));
+        for name in ["out.schem", "out.litematic"] {
+            let path = dir.path().join(name);
+            export_to(&p, &path);
+            let t = Template::load(&path, IVec3::ZERO).unwrap();
+            for y in 0..3 {
+                for z in 0..3 {
+                    for x in 0..3 {
+                        let c = IVec3::new(x, y, z);
+                        assert_eq!(t.cells().get(c), m.get(c), "{name} at {c}");
+                    }
+                }
+            }
+            assert_eq!(t.cells().counts(), m.counts(), "{name}");
+        }
     }
 
     #[test]
     fn saved_project_comes_back_with_its_edits() {
         let mut p = project_with(solid(3, STONE));
-        paint(&mut p, UVec3::ONE, GOLD);
-        paint(&mut p, UVec3::new(2, 2, 2), DIRT);
+        paint(&mut p, IVec3::ONE, GOLD);
+        paint(&mut p, IVec3::new(2, 2, 2), DIRT);
         let file = p.to_file(Some(DIRT.into())).unwrap();
-        assert_eq!(file.path, Path::new("a.stl"));
+        assert!(matches!(&file.source, Source::Model { path, .. } if path == Path::new("a.stl")));
 
         let mut q = Project::new(model(8), GridParams::default());
-        q.load_project(&file);
+        assert!(q.load_project(&file));
         assert_eq!(q.path.as_deref(), Some(Path::new("a.stl")));
         assert_eq!(q.model, model(4));
         let applied = q.apply(1, converted("a.stl", 4, solid(3, STONE), &[STONE]));
         assert!(matches!(applied, Applied::Fresh));
-        assert_eq!(name_at(&q, UVec3::ONE), GOLD);
-        assert_eq!(name_at(&q, UVec3::new(2, 2, 2)), DIRT);
-        assert_eq!(name_at(&q, UVec3::ZERO), STONE);
+        assert_eq!(name_at(&q, IVec3::ONE), GOLD);
+        assert_eq!(name_at(&q, IVec3::new(2, 2, 2)), DIRT);
+        assert_eq!(name_at(&q, IVec3::ZERO), STONE);
         assert!(!q.unsaved, "just loaded");
         assert!(q.notices.is_empty());
         // The edits are applied once, not on every later conversion.
@@ -744,32 +696,50 @@ mod tests {
     }
 
     #[test]
-    fn loading_replaces_even_the_same_model() {
+    fn script_projects_are_not_opened_here() {
         let mut p = project_with(solid(2, STONE));
-        paint(&mut p, UVec3::ZERO, DIRT);
-        let file = p.to_file(None).unwrap();
-        paint(&mut p, UVec3::ONE, GOLD);
-        p.load_project(&file);
-        let applied = p.apply(2, converted("a.stl", 4, solid(2, STONE), &[STONE]));
-        assert!(matches!(applied, Applied::Fresh));
-        assert_eq!(name_at(&p, UVec3::ZERO), DIRT);
-        assert_eq!(name_at(&p, UVec3::ONE), STONE, "the later edit is gone");
+        let file = ProjectFile::new(
+            Source::Script {
+                path: "build.py".into(),
+            },
+            None,
+            p.world.as_ref().unwrap(),
+        );
+        assert!(!p.load_project(&file));
+        assert_eq!(p.path.as_deref(), Some(Path::new("a.stl")));
     }
 
     #[test]
-    fn edits_outside_a_smaller_model_are_skipped_with_a_notice() {
-        let mut p = project_with(solid(3, STONE));
-        paint(&mut p, UVec3::new(2, 2, 2), DIRT);
-        paint(&mut p, UVec3::ZERO, GOLD);
+    fn loading_replaces_even_the_same_model() {
+        let mut p = project_with(solid(2, STONE));
+        paint(&mut p, IVec3::ZERO, DIRT);
+        let file = p.to_file(None).unwrap();
+        paint(&mut p, IVec3::ONE, GOLD);
+        p.load_project(&file);
+        let applied = p.apply(2, converted("a.stl", 4, solid(2, STONE), &[STONE]));
+        assert!(matches!(applied, Applied::Fresh));
+        assert_eq!(name_at(&p, IVec3::ZERO), DIRT);
+        assert_eq!(name_at(&p, IVec3::ONE), STONE, "the later edit is gone");
+    }
+
+    #[test]
+    fn edits_outside_the_model_come_back_too() {
+        let mut p = project_with(solid(2, STONE));
+        paint(&mut p, IVec3::new(-5, -60, 7), GOLD);
         let file = p.to_file(None).unwrap();
         let mut q = Project::new(model(4), GridParams::default());
         q.load_project(&file);
         q.apply(1, converted("a.stl", 4, solid(2, STONE), &[STONE]));
-        assert_eq!(name_at(&q, UVec3::ZERO), GOLD);
-        assert_eq!(
-            q.notices,
-            ["1 saved edits fell outside the model and were skipped"]
-        );
+        assert_eq!(name_at(&q, IVec3::new(-5, -60, 7)), GOLD);
+        assert!(q.notices.is_empty());
+    }
+
+    #[test]
+    fn mirror_center_is_the_middle_of_the_loaded_build() {
+        let mut p = project_with(solid(3, STONE));
+        assert_eq!(p.mirror_center, Vec3::ONE);
+        paint(&mut p, IVec3::new(9, 0, 0), GOLD);
+        assert_eq!(p.mirror_center, Vec3::ONE, "edits do not move it");
     }
 
     #[test]
@@ -788,9 +758,9 @@ mod tests {
     #[test]
     fn export_clears_unsaved_only_for_the_exported_state() {
         let mut p = project_with(solid(2, STONE));
-        paint(&mut p, UVec3::ZERO, DIRT);
+        paint(&mut p, IVec3::ZERO, DIRT);
         let exported = p.revision;
-        paint(&mut p, UVec3::ONE, GOLD);
+        paint(&mut p, IVec3::ONE, GOLD);
         p.exported(exported);
         assert!(p.unsaved, "an edit came after the exported state");
         p.exported(p.revision);
@@ -808,7 +778,7 @@ mod tests {
         let first = p.counts.clone();
         p.refresh_counts();
         assert!(Arc::ptr_eq(&first, &p.counts), "no change, no recount");
-        paint(&mut p, UVec3::ZERO, DIRT);
+        paint(&mut p, IVec3::ZERO, DIRT);
         p.refresh_counts();
         assert_eq!(p.counts.len(), 2);
         p.undo();
@@ -823,7 +793,7 @@ mod tests {
     fn revision_moves_with_every_change_of_the_grid() {
         let mut p = project_with(solid(2, STONE));
         let r0 = p.revision;
-        paint(&mut p, UVec3::ZERO, DIRT);
+        paint(&mut p, IVec3::ZERO, DIRT);
         let r1 = p.revision;
         p.undo();
         let r2 = p.revision;

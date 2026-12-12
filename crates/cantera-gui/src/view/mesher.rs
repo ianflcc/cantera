@@ -2,8 +2,8 @@
 //! face is visible when its neighbor is air or not a full cube.
 
 use super::shape::{shape_of, Box16, Shape, CUBE};
-use cantera_core::EditedGrid;
-use glam::{IVec3, UVec3};
+use cantera_world::{BlockId, EditedWorld};
+use glam::IVec3;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
@@ -49,60 +49,52 @@ pub trait Voxels {
     }
 }
 
-/// The grid's cell at `p`, when `p` lies inside it.
-fn grid_cell(grid: &EditedGrid, p: IVec3) -> Option<u32> {
-    let size = grid.size().as_ivec3();
-    (p.cmpge(IVec3::ZERO).all() && p.cmplt(size).all()).then(|| grid.cell(p.as_uvec3()))
-}
-
-/// A grid is the box from the origin to its size; air outside it.
-impl Voxels for EditedGrid {
+/// Blocks are their interned index, so air is 0.
+impl Voxels for EditedWorld {
     fn section_keys(&self) -> Vec<IVec3> {
-        let n = ((self.size() + UVec3::splat(SIDE as u32 - 1)) / SIDE as u32).as_ivec3();
-        (0..n.y)
-            .flat_map(|y| (0..n.z).flat_map(move |z| (0..n.x).map(move |x| IVec3::new(x, y, z))))
-            .collect()
+        EditedWorld::section_keys(self)
     }
     fn read_section(&self, key: IVec3, out: &mut [u32; SECTION_CELLS]) -> bool {
-        let base = key * SIDE;
-        if key.cmplt(IVec3::ZERO).any() || base.cmpge(self.size().as_ivec3()).any() {
+        let mut ids = [BlockId::AIR; SECTION_CELLS];
+        if !EditedWorld::read_section(self, key, &mut ids) {
             return false;
         }
-        for (i, cell) in out.iter_mut().enumerate() {
-            *cell = grid_cell(self, base + local_of(i)).unwrap_or(0);
+        for (cell, id) in out.iter_mut().zip(ids) {
+            *cell = id.index();
         }
         true
     }
     fn block(&self, p: IVec3) -> u32 {
-        grid_cell(self, p).unwrap_or(0)
+        self.get(p).index()
     }
 }
 
-/// A grid whose blocks are drawn with the shapes their ids ask for.
+/// A world whose blocks are drawn with the shapes their ids ask for.
 pub struct Shaped<'a> {
-    grid: &'a EditedGrid,
-    /// Per block ref of the grid.
+    world: &'a EditedWorld,
+    /// Per interned block index.
     shapes: Vec<Shape>,
 }
 
 impl<'a> Shaped<'a> {
-    pub fn new(grid: &'a EditedGrid) -> Self {
-        Shaped {
-            grid,
-            shapes: grid.names().iter().map(|n| shape_of(n)).collect(),
-        }
+    pub fn new(world: &'a EditedWorld) -> Self {
+        let shapes = (0..)
+            .map_while(BlockId::from_index)
+            .map(|id| shape_of(&id.name()))
+            .collect();
+        Shaped { world, shapes }
     }
 }
 
 impl Voxels for Shaped<'_> {
     fn section_keys(&self) -> Vec<IVec3> {
-        self.grid.section_keys()
+        Voxels::section_keys(self.world)
     }
     fn read_section(&self, key: IVec3, out: &mut [u32; SECTION_CELLS]) -> bool {
-        self.grid.read_section(key, out)
+        Voxels::read_section(self.world, key, out)
     }
     fn block(&self, p: IVec3) -> u32 {
-        Voxels::block(self.grid, p)
+        Voxels::block(self.world, p)
     }
     fn shape(&self, block: u32) -> &Shape {
         self.shapes.get(block as usize).unwrap_or(&CUBE)
@@ -456,59 +448,84 @@ mod tests {
         assert_eq!(quads.iter().filter(|q| q.block == 1).count(), 6);
     }
 
-    fn edited(size: UVec3) -> EditedGrid {
-        use cantera_core::BlockGrid;
-        let n = (size.x * size.y * size.z) as usize;
-        EditedGrid::new(std::sync::Arc::new(BlockGrid {
-            size,
-            palette: vec!["minecraft:air".into(), "minecraft:stone".into()],
-            cells: vec![1; n],
-        }))
+    fn stone() -> BlockId {
+        BlockId::parse("minecraft:stone").unwrap()
+    }
+
+    /// A solid stone box from `min`, `size` blocks across.
+    fn solid_world(min: IVec3, size: IVec3) -> EditedWorld {
+        let mut base = cantera_world::World::new();
+        for y in 0..size.y {
+            for z in 0..size.z {
+                for x in 0..size.x {
+                    base.set(min + IVec3::new(x, y, z), stone());
+                }
+            }
+        }
+        EditedWorld::new(std::sync::Arc::new(base))
     }
 
     #[test]
-    fn grid_adapter_reads_sections_and_air_outside() {
-        let g = edited(UVec3::new(17, 2, 3));
-        let mut keys = g.section_keys();
+    fn world_adapter_reads_sections_and_air_outside() {
+        let w = solid_world(IVec3::ZERO, IVec3::new(17, 2, 3));
+        let s = stone().index();
+        let mut keys = Voxels::section_keys(&w);
         keys.sort_by_key(|k| k.to_array());
         assert_eq!(keys, [IVec3::ZERO, IVec3::X]);
-        assert_eq!(g.block(IVec3::new(16, 1, 2)), 1);
-        assert_eq!(g.block(IVec3::new(17, 0, 0)), 0);
-        assert_eq!(g.block(IVec3::new(-1, 0, 0)), 0);
+        assert_eq!(Voxels::block(&w, IVec3::new(16, 1, 2)), s);
+        assert_eq!(Voxels::block(&w, IVec3::new(17, 0, 0)), 0);
+        assert_eq!(Voxels::block(&w, IVec3::new(-1, 0, 0)), 0);
         let mut out = [7; SECTION_CELLS];
-        assert!(!g.read_section(IVec3::NEG_X, &mut out));
-        assert!(!g.read_section(IVec3::new(0, 1, 0), &mut out));
-        assert!(g.read_section(IVec3::X, &mut out));
-        assert_eq!(out[0], 1, "x = 16 is inside");
-        assert_eq!(out[1], 0, "x = 17 is past the grid");
+        assert!(!Voxels::read_section(&w, IVec3::NEG_X, &mut out));
+        assert!(Voxels::read_section(&w, IVec3::X, &mut out));
+        assert_eq!(out[0], s, "x = 16 is inside");
+        assert_eq!(out[1], 0, "x = 17 is past the box");
         // A solid box: only its outer faces.
         assert_eq!(
-            mesh_all(&g).values().map(Vec::len).sum::<usize>(),
+            mesh_all(&w).values().map(Vec::len).sum::<usize>(),
             2 * (17 * 2 + 17 * 3 + 2 * 3)
         );
     }
 
     #[test]
-    fn shaped_grid_asks_the_ids() {
-        use cantera_core::BlockGrid;
-        let mut g = EditedGrid::new(std::sync::Arc::new(BlockGrid {
-            size: UVec3::splat(2),
-            palette: vec!["minecraft:air".into(), "minecraft:stone".into()],
-            cells: vec![0; 8],
-        }));
-        let slab = g.intern("minecraft:oak_slab[type=bottom]");
-        let poppy = g.intern("minecraft:poppy");
-        let e = g.plan_set(
-            cantera_core::EditKind::Place,
-            &[(UVec3::ZERO, slab), (UVec3::ONE, poppy)],
+    fn shaped_world_asks_the_ids() {
+        let mut w = EditedWorld::new(std::sync::Arc::new(cantera_world::World::new()));
+        let slab = BlockId::parse("minecraft:oak_slab[type=bottom]").unwrap();
+        let poppy = BlockId::parse("minecraft:poppy").unwrap();
+        let e = w.plan_set(
+            cantera_world::EditKind::Place,
+            &[(IVec3::ZERO, slab), (IVec3::ONE, poppy)],
         );
-        g.apply(&e);
-        let shaped = Shaped::new(&g);
-        assert!(matches!(shaped.shape(slab), Shape::Boxes(_)));
-        assert_eq!(*shaped.shape(poppy), Shape::Cross);
-        assert_eq!(*shaped.shape(1), Shape::Cube);
-        assert_eq!(*shaped.shape(999), Shape::Cube, "unknown refs are cubes");
+        w.apply(&e);
+        let shaped = Shaped::new(&w);
+        assert!(matches!(shaped.shape(slab.index()), Shape::Boxes(_)));
+        assert_eq!(*shaped.shape(poppy.index()), Shape::Cross);
+        assert_eq!(*shaped.shape(stone().index()), Shape::Cube);
+        assert_eq!(
+            *shaped.shape(u32::MAX),
+            Shape::Cube,
+            "unknown ids are cubes"
+        );
         assert_eq!(mesh_chunk(&shaped, IVec3::ZERO).len(), 6 + 4);
+    }
+
+    #[test]
+    fn script_world_below_zero_editable() {
+        use crate::view::pick::{neighbor, pick};
+        use glam::Vec3;
+        let cell = IVec3::new(-500, -60, 0);
+        let mut w = solid_world(cell, IVec3::ONE);
+        let quads = mesh_all(&w);
+        assert_eq!(quads.values().map(Vec::len).sum::<usize>(), 6);
+        assert!(quads.contains_key(&section_of(cell)));
+        let bounds = w.bounds().unwrap();
+        let hit = pick(&w, bounds, Vec3::new(-499.5, -50.0, 0.5), Vec3::NEG_Y).unwrap();
+        assert_eq!(hit.cell, cell);
+        let above = neighbor(hit.cell, hit.face);
+        assert_eq!(above, cell + IVec3::Y);
+        let e = w.plan_set(cantera_world::EditKind::Place, &[(above, stone())]);
+        w.apply(&e);
+        assert_eq!(w.get(above), stone());
     }
 
     #[test]
