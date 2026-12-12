@@ -63,6 +63,11 @@ pub(crate) fn known(index: u32) -> bool {
     (index as usize) < interner().read().unwrap().0.len()
 }
 
+/// Every interned name, indexed by id: one lock for many lookups.
+pub(crate) fn names() -> Vec<Arc<str>> {
+    interner().read().unwrap().0.clone()
+}
+
 /// Interns `id` after canonicalizing it, without checking the registry:
 /// for ids read from existing files, which may come from mods.
 pub(crate) fn intern_unchecked(id: &str) -> BlockId {

@@ -117,6 +117,12 @@ impl EditedWorld {
         self.base = base;
     }
 
+    /// Applies `d` to the base, keeping every edit; see
+    /// [`World::apply_delta`].
+    pub fn apply_base_delta(&mut self, d: &crate::Delta) -> cantera_core::Result<Vec<IVec3>> {
+        self.base_mut().apply_delta(d)
+    }
+
     fn layer(&self, p: IVec3) -> Option<BlockId> {
         self.edits
             .get(&section_key(p))

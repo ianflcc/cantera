@@ -56,6 +56,21 @@ impl World {
         self.dirty.insert(key);
     }
 
+    /// Puts `s` at `key`, replacing what was there, and marks it dirty. A
+    /// uniform air section (what [`Section::from_raw`] makes of all-air
+    /// content) removes the key instead.
+    pub(crate) fn insert_raw_section(&mut self, key: IVec3, s: Section) {
+        self.dirty.insert(key);
+        match s {
+            Section::Uniform(b) if b.is_air() => {
+                self.sections.remove(&key);
+            }
+            s => {
+                self.sections.insert(key, Arc::new(s));
+            }
+        }
+    }
+
     /// Sets many cells at once, in parallel over sections. When a cell
     /// appears twice, the later entry wins.
     pub fn set_many(&mut self, cells: &[(IVec3, BlockId)]) {

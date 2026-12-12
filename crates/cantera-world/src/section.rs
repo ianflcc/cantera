@@ -2,6 +2,7 @@
 //! indices whose width is a power of two (no value straddles two `u64`s).
 
 use crate::block::BlockId;
+use cantera_core::{CanteraError, Result};
 
 pub(crate) const SIDE: i32 = 16;
 pub(crate) const VOLUME: usize = 4096;
@@ -151,10 +152,87 @@ impl Section {
 
     /// `true` when every cell is `minecraft:air`.
     pub(crate) fn is_air(&self) -> bool {
+        self.all(|b| b == BlockId::AIR)
+    }
+
+    /// `true` when `f` holds for the block of every cell; stops at the
+    /// first cell where it does not.
+    pub(crate) fn all(&self, f: impl Fn(BlockId) -> bool) -> bool {
         match self {
-            Section::Uniform(b) => *b == BlockId::AIR,
-            _ => self.counts().iter().all(|(b, _)| *b == BlockId::AIR),
+            Section::Uniform(b) => f(*b),
+            Section::Paletted {
+                palette,
+                bits,
+                data,
+            } => {
+                let ok: Vec<bool> = palette.iter().map(|&b| f(b)).collect();
+                ok.iter().all(|&o| o) || (0..VOLUME).all(|i| ok[read(data, *bits, i)])
+            }
         }
+    }
+
+    /// Builds a section from a palette, an index width and packed indices,
+    /// as a [`crate::Delta`] carries them: `bits == 0` is a uniform section
+    /// of one block, otherwise 2 or more distinct entries at 1, 2, 4, 8 or
+    /// 16 bits. Content that is all air (any air variant) comes back as
+    /// `Uniform(AIR)`; anything else keeps the given representation.
+    pub(crate) fn from_raw(palette: Vec<BlockId>, bits: u8, data: Box<[u64]>) -> Result<Section> {
+        let bad = |msg: String| CanteraError::Parse {
+            format: "section delta".into(),
+            msg,
+        };
+        if bits == 0 {
+            if palette.len() != 1 || !data.is_empty() {
+                return Err(bad(format!(
+                    "a uniform section needs 1 palette entry and no data, got {} and {} words",
+                    palette.len(),
+                    data.len()
+                )));
+            }
+            return Ok(Section::Uniform(palette[0]));
+        }
+        if ![1, 2, 4, 8, 16].contains(&bits) {
+            return Err(bad(format!(
+                "{bits} bits per cell (want 0, 1, 2, 4, 8 or 16)"
+            )));
+        }
+        if palette.len() < 2 || palette.len() > 1 << bits {
+            return Err(bad(format!(
+                "{} palette entries do not fit {bits} bits",
+                palette.len()
+            )));
+        }
+        let words = VOLUME * bits as usize / 64;
+        if data.len() != words {
+            return Err(bad(format!("{} data words (want {words})", data.len())));
+        }
+        let mut sorted = palette.clone();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|w| w[0] == w[1]) {
+            return Err(bad("the palette repeats a block".into()));
+        }
+        let air: Vec<bool> = palette.iter().map(|b| b.is_air()).collect();
+        if palette.len() < 1 << bits || air.contains(&true) {
+            let mut used = vec![false; palette.len()];
+            for i in 0..VOLUME {
+                let v = read(&data, bits, i);
+                if v >= palette.len() {
+                    return Err(bad(format!(
+                        "cell {i} uses palette entry {v} of {}",
+                        palette.len()
+                    )));
+                }
+                used[v] = true;
+            }
+            if used.iter().zip(&air).all(|(&u, &a)| !u || a) {
+                return Ok(Section::Uniform(BlockId::AIR));
+            }
+        }
+        Ok(Section::Paletted {
+            palette,
+            bits,
+            data,
+        })
     }
 
     /// Drops palette entries no cell uses; a single remaining block

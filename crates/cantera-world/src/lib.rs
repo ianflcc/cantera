@@ -20,6 +20,7 @@
 
 mod block;
 mod check;
+mod delta;
 mod edited;
 mod export;
 mod geom;
@@ -41,6 +42,7 @@ pub use block::BlockId;
 pub use cantera_core::edit::EditKind;
 pub use cantera_core::{CanteraError, Result};
 pub use check::{CheckOptions, CheckReport, Issue, IssueKind};
+pub use delta::{decode_delta, decode_known, encode_delta, encode_known, Delta, Known, RawSection};
 pub use edited::{EditedWorld, WorldChange, WorldEdit, WorldEditStack};
 pub use export::{write_litematic, write_schem, SaveSummary};
 pub use geom::IBox;
