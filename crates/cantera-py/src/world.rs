@@ -11,10 +11,10 @@ use crate::template::{to_template, PyTemplate};
 use crate::terrain;
 use cantera_core::version::McVersion;
 use cantera_core::version::{find, latest};
-use cantera_core::CollectReport;
+use cantera_core::{CanteraError as CoreError, CollectReport};
 use cantera_world::{
-    BlockId, CheckOptions, CheckReport, Cuboid, Cylinder, DVec3, Ellipsoid, IBox, IVec3, Shape,
-    World,
+    BlockId, CheckOptions, CheckReport, Cuboid, Cylinder, DVec3, EditsFile, Ellipsoid, IBox, IVec3,
+    Shape, World,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -28,6 +28,10 @@ const MAX_SECTIONS: u64 = 4_000_000;
 /// Environment variables set by `cantera run`.
 const ENV_OUTPUT: &str = "CANTERA_OUTPUT";
 const ENV_VERSION: &str = "CANTERA_MC_VERSION";
+/// Set to `1` by the GUI worker: a `save()` without a path shows the world.
+const ENV_GUI: &str = "CANTERA_GUI";
+/// `SaveSummary.path` of a world handed to the GUI instead of written.
+const GUI_PATH: &str = "<gui>";
 
 fn version_named(name: &str, call: &str) -> PyResult<&'static McVersion> {
     find(name).map_err(|e| from_core(call, e))
@@ -862,6 +866,16 @@ impl PyWorld {
         format!("{:016x}", py.detach(|| self.inner.fingerprint()))
     }
 
+    /// Lays the hand edits the GUI saved next to a script (a
+    /// `*.edits.json`) over this world, so `cantera run` builds what the GUI
+    /// shows. Later entries win. Returns the block names the file uses that
+    /// are not blocks; those entries are skipped.
+    fn apply_edits(&mut self, py: Python<'_>, path: PathBuf) -> PyResult<Vec<String>> {
+        let inner = &mut self.inner;
+        py.detach(|| EditsFile::read(&path).and_then(|f| f.apply_to_world(inner)))
+            .map_err(|e| from_core(&format!("World.apply_edits({})", path.display()), e))
+    }
+
     /// A picture of the build, to see what you made.
     ///
     /// `view` is `"iso"` (from a corner: `angle` 0-3 or `"ne"`, `"se"`,
@@ -995,15 +1009,19 @@ impl PyWorld {
     /// only once the new one is complete.
     #[pyo3(signature = (path=None, version=None, region=None))]
     fn save(
-        &self,
+        slf: &Bound<'_, Self>,
         py: Python<'_>,
         path: Option<PathBuf>,
         version: Option<&str>,
         region: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PySaveSummary> {
         const CALL: &str = "World.save";
+        let this = slf.borrow();
+        let inner = &this.inner;
+        let gui = path.is_none() && std::env::var_os(ENV_GUI).is_some_and(|v| v == "1");
         let path = match path {
             Some(p) => p,
+            None if gui => PathBuf::new(),
             None => std::env::var_os(ENV_OUTPUT)
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
@@ -1015,15 +1033,33 @@ impl PyWorld {
         };
         let mc = match version {
             Some(v) => version_named(v, "World.save(version)")?,
-            None => self.version,
+            None => this.version,
         };
         let region = match region.filter(|r| !r.is_none()) {
             Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
             None => None,
         };
+        if gui {
+            // The GUI shows the whole world, so `region` only gets checked.
+            let (bounds, counts) = py.detach(|| (inner.bounds(), inner.counts()));
+            let bounds = bounds.ok_or_else(|| from_core(CALL, CoreError::EmptyWorld))?;
+            let counts: Vec<(String, u64)> = counts
+                .into_iter()
+                .map(|(b, n)| (b.name().to_string(), n))
+                .collect();
+            crate::gui::show(slf.clone().unbind());
+            return Ok(PySaveSummary {
+                path: GUI_PATH.into(),
+                region: PyBox(bounds),
+                blocks: counts.iter().map(|(_, n)| n).sum(),
+                counts,
+                warnings: Vec::new(),
+                version: mc.name,
+            });
+        }
         let report = CollectReport::default();
         let summary = py
-            .detach(|| self.inner.save(&path, mc, region, &report))
+            .detach(|| inner.save(&path, mc, region, &report))
             .map_err(|e| from_core(&format!("{CALL}({})", path.display()), e))?;
         let warnings: Vec<String> = report.warnings().iter().map(|w| w.to_string()).collect();
         for w in &warnings {

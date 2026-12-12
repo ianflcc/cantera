@@ -601,6 +601,11 @@ class World:
         """A 16-digit hex hash of every block and where it is. The same build always
         has the same fingerprint, in any process, however it was made: compare two
         to know if a change altered anything."""
+    def apply_edits(self, path: Union[str, PathLike[str]]) -> List[str]:
+        """Lays the hand edits the GUI saved next to a script (a ``*.edits.json``)
+        over this world, so ``cantera run`` builds what the GUI shows. Later
+        entries win. Returns the block names the file uses that are not blocks;
+        those entries are skipped."""
     def materials(self) -> List[Tuple[str, int]]:
         """The bill of materials: ``[(name, count), ...]``, most used first."""
     def stats(self) -> Stats:
@@ -616,6 +621,10 @@ class World:
         complete. Problems that do not stop the save (a block newer than the
         version, a build taller than the world) are issued as
         ``CanteraWarning`` and listed in ``SaveSummary.warnings``.
+
+        Under ``cantera-gui`` a ``save()`` without ``path`` writes nothing and
+        shows the world in the viewer instead (``SaveSummary.path`` is
+        ``"<gui>"``).
 
         Raises ``EmptyWorldError`` when there is nothing to save.
         """

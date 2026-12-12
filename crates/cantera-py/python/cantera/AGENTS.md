@@ -109,6 +109,20 @@ the extension picks the format and `version=` the Minecraft version. Blocks that
 do not exist in that version are reported by `check()` and warned on save.
 `cantera run script.py -o out.litematic` runs a script and saves where you say.
 
+## Hand edits from the GUI
+
+Blocks placed or removed by hand in `cantera-gui` are kept next to the script
+as `<script>.edits.json` and laid over every run. To build the same thing
+without the GUI, apply them after building:
+
+```python
+w = build()
+w.apply_edits("casa.edits.json")  # returns block names it did not know
+w.save("casa.litematic")
+```
+
+Under the GUI a bare `w.save()` writes nothing: it shows `w` in the viewer.
+
 ## Examples to copy from
 
 `examples/casa.py` (house), `torre.py` (tower), `castillo.py` (castle),

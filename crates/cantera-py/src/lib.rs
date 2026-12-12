@@ -6,6 +6,7 @@ mod block;
 mod check;
 mod errors;
 mod geom;
+mod gui;
 mod pattern;
 mod render;
 mod shapes;
@@ -35,6 +36,8 @@ fn _cantera(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(template::load, m)?)?;
     m.add_function(wrap_pyfunction!(template::from_model, m)?)?;
     m.add_class::<world::PySaveSummary>()?;
+    m.add_function(wrap_pyfunction!(gui::_take_shown, m)?)?;
+    m.add_function(wrap_pyfunction!(gui::_delta, m)?)?;
     m.add_function(wrap_pyfunction!(pattern::mix, m)?)?;
     m.add_function(wrap_pyfunction!(terrain::block_id, m)?)?;
     m.add_function(wrap_pyfunction!(terrain::block_name, m)?)?;
