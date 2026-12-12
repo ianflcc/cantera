@@ -130,14 +130,16 @@ memoria) cabe sobrado; el problema nunca fue el tamaño, sino arrancar cosas.
   código nativo) puede corromper el protocolo. Los tracebacks y los resultados
   son mensajes del protocolo, no texto suelto.
 - **Marco:** `u32` longitud (little endian) + `u8` etiqueta + carga.
-- **GUI → worker** (stdin): `Run { script, args, mc_version, edits_path?,
-  known: [(clave, hash)] }`. Los hashes conocidos viajan con la orden (y no
-  al arrancar el worker) porque la base puede cambiar mientras el worker de
-  reserva espera; para una ciudad son ~2 MB, unos milisegundos.
+- **GUI → worker** (stdin): `Run { script, args, mc_version, known: [(clave,
+  hash)] }`. Los hashes conocidos viajan con la orden (y no al arrancar el
+  worker) porque la base puede cambiar mientras el worker de reserva espera;
+  para una ciudad son ~2 MB, unos milisegundos. El worker no aplica las
+  ediciones: la capa vive en la GUI (`apply_edits` es para `cantera run`).
 - **Worker → GUI** (fd duplicado): `Ready`, `Imports { archivos locales,
   módulos no locales }`, `Delta { versión de Minecraft, secciones cambiadas o
-  nuevas, claves quitadas, ms del script }`, `ScriptError { tipo, texto del
-  traceback sin marcos del runner, archivo y línea }`, `Done`.
+  nuevas, claves quitadas, ms del script }` o `ScriptError { tipo, texto del
+  traceback sin marcos del runner, archivo y línea }`. Después de `Delta` o
+  `ScriptError` el worker termina; el fin de la tubería marca el final.
 - **Sección en el delta:** clave `IVec3` + hash + paleta por **nombre** (los ids
   son locales a cada proceso, W6) + `bits` + palabras de datos `u64` tal cual.
   Una sección uniforme manda un solo nombre.
