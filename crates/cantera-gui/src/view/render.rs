@@ -3,7 +3,8 @@
 //! atlas texture and the camera uniform are shared.
 
 use super::atlas::Atlas;
-use super::mesher::{face_axes, Quad};
+use super::camera::aabb_visible;
+use super::mesher::{face_axes, Quad, SIDE};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
@@ -118,11 +119,29 @@ struct Uniforms {
     _pad: [u32; 3],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Upload {
+    Reuse,
+    Grow(u64),
+}
+
+pub fn plan_upload(capacity: u64, needed: u64) -> Upload {
+    if needed <= capacity {
+        Upload::Reuse
+    } else {
+        Upload::Grow(needed.next_power_of_two())
+    }
+}
+
 struct ChunkBuffers {
     vertices: wgpu::Buffer,
+    v_cap: u64,
     indices: wgpu::Buffer,
+    i_cap: u64,
     index_count: u32,
     faces: u64,
+    min: Vec3,
+    max: Vec3,
 }
 
 /// Triangles of the original model drawn at most (more are skipped evenly).
@@ -488,50 +507,103 @@ impl SceneResources {
         }));
     }
 
-    /// Replaces a chunk's mesh. Returns `false` (and drops the chunk) when
-    /// uploading it would pass [`MAX_FACES`].
+    /// Replaces a chunk's mesh, reusing GPU buffers when they already have
+    /// enough capacity. Returns `false` (and drops the chunk) when uploading
+    /// it would pass [`MAX_FACES`].
     pub fn set_chunk(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         chunk: IVec3,
         quads: &[Quad],
         uv: impl Fn(&Quad) -> [f32; 4],
     ) -> bool {
-        if let Some(old) = self.chunks.remove(&chunk) {
-            self.faces -= old.faces;
-        }
+        let old_faces = self.chunks.get(&chunk).map_or(0, |c| c.faces);
         if quads.is_empty() {
+            if let Some(old) = self.chunks.remove(&chunk) {
+                self.faces -= old.faces;
+            }
             return true;
         }
         let faces = quads.len() as u64;
-        if self.faces + faces > MAX_FACES {
+        if self.faces - old_faces + faces > MAX_FACES {
+            if let Some(old) = self.chunks.remove(&chunk) {
+                self.faces -= old.faces;
+            }
             return false;
         }
         let vertices: Vec<Vertex> = quads.iter().flat_map(|q| quad_vertices(q, uv(q))).collect();
         let indices: Vec<u32> = (0..quads.len() as u32)
             .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
             .collect();
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cantera chunk vertices"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        let v_bytes = bytemuck::cast_slice::<Vertex, u8>(&vertices);
+        let i_bytes = bytemuck::cast_slice::<u32, u8>(&indices);
         let index_count = indices.len() as u32;
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cantera chunk indices"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        self.chunks.insert(
-            chunk,
-            ChunkBuffers {
-                vertices,
-                indices,
-                index_count,
-                faces,
-            },
-        );
-        self.faces += faces;
+        let min = (chunk * SIDE).as_vec3();
+        let max = ((chunk + IVec3::ONE) * SIDE).as_vec3();
+
+        if let Some(existing) = self.chunks.get_mut(&chunk) {
+            if let Upload::Grow(cap) = plan_upload(existing.v_cap, v_bytes.len() as u64) {
+                existing.vertices = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cantera chunk vertices"),
+                    size: cap,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                existing.v_cap = cap;
+            }
+            queue.write_buffer(&existing.vertices, 0, v_bytes);
+
+            if let Upload::Grow(cap) = plan_upload(existing.i_cap, i_bytes.len() as u64) {
+                existing.indices = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cantera chunk indices"),
+                    size: cap,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                existing.i_cap = cap;
+            }
+            queue.write_buffer(&existing.indices, 0, i_bytes);
+
+            self.faces = self.faces - existing.faces + faces;
+            existing.index_count = index_count;
+            existing.faces = faces;
+            existing.min = min;
+            existing.max = max;
+        } else {
+            let v_cap = (v_bytes.len() as u64).next_power_of_two();
+            let v_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cantera chunk vertices"),
+                size: v_cap,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&v_buf, 0, v_bytes);
+
+            let i_cap = (i_bytes.len() as u64).next_power_of_two();
+            let i_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cantera chunk indices"),
+                size: i_cap,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&i_buf, 0, i_bytes);
+
+            self.chunks.insert(
+                chunk,
+                ChunkBuffers {
+                    vertices: v_buf,
+                    v_cap,
+                    indices: i_buf,
+                    i_cap,
+                    index_count,
+                    faces,
+                    min,
+                    max,
+                },
+            );
+            self.faces += faces;
+        }
         true
     }
 
@@ -604,6 +676,9 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         pass.set_bind_group(0, &scene.uniform_group, &[]);
         pass.set_bind_group(1, atlas, &[]);
         for chunk in scene.chunks.values() {
+            if !aabb_visible(self.view_proj, chunk.min, chunk.max) {
+                continue;
+            }
             pass.set_vertex_buffer(0, chunk.vertices.slice(..));
             pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..chunk.index_count, 0, 0..1);
@@ -785,5 +860,13 @@ mod tests {
         let mut uvs: Vec<[f32; 2]> = v.iter().map(|v| v.uv).collect();
         uvs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(uvs, [[0.0, 0.0], [0.0, 3.0], [2.0, 0.0], [2.0, 3.0]]);
+    }
+
+    #[test]
+    fn plan_upload_reuses_or_grows_to_pow2() {
+        assert_eq!(plan_upload(1024, 1000), Upload::Reuse);
+        assert_eq!(plan_upload(1024, 1024), Upload::Reuse);
+        assert_eq!(plan_upload(1024, 1025), Upload::Grow(2048));
+        assert_eq!(plan_upload(0, 100), Upload::Grow(128));
     }
 }

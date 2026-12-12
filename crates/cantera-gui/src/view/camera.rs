@@ -73,6 +73,32 @@ impl OrbitCamera {
     }
 }
 
+/// Conservative frustum test (Gribb–Hartmann planes for wgpu 0..1 depth):
+/// returns `false` only when the whole box lies outside at least one plane.
+pub fn aabb_visible(view_proj: Mat4, min: Vec3, max: Vec3) -> bool {
+    let r0 = view_proj.row(0);
+    let r1 = view_proj.row(1);
+    let r2 = view_proj.row(2);
+    let r3 = view_proj.row(3);
+    let planes = [
+        r3 + r0, // left
+        r3 - r0, // right
+        r3 + r1, // bottom
+        r3 - r1, // top
+        r2,      // near (z >= 0)
+        r3 - r2, // far  (z <= w)
+    ];
+    for p in planes {
+        let px = if p.x >= 0.0 { max.x } else { min.x };
+        let py = if p.y >= 0.0 { max.y } else { min.y };
+        let pz = if p.z >= 0.0 { max.z } else { min.z };
+        if p.x * px + p.y * py + p.z * pz + p.w < 0.0 {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +165,60 @@ mod tests {
             moved.dot(eye_to_target).abs() < 1e-3,
             "pan stays in the view plane"
         );
+    }
+
+    fn test_vp() -> Mat4 {
+        let cam = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 10.0,
+        };
+        // Eye is at (0, 0, 10), looking toward -Z at (0, 0, 0).
+        cam.view_proj(1.0)
+    }
+
+    #[test]
+    fn box_in_front_visible() {
+        let vp = test_vp();
+        assert!(aabb_visible(
+            vp,
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0)
+        ));
+    }
+
+    #[test]
+    fn box_behind_hidden() {
+        let vp = test_vp();
+        // Behind the eye (eye is at z = 10, looking toward -Z).
+        assert!(!aabb_visible(
+            vp,
+            Vec3::new(-1.0, -1.0, 15.0),
+            Vec3::new(1.0, 1.0, 20.0)
+        ));
+        // Far to the right outside frustum.
+        assert!(!aabb_visible(
+            vp,
+            Vec3::new(100.0, -1.0, -1.0),
+            Vec3::new(110.0, 1.0, 1.0)
+        ));
+    }
+
+    #[test]
+    fn box_crossing_near_plane_visible() {
+        let vp = test_vp();
+        // Eye is at z = 10, near plane is at z = 9.9.
+        assert!(aabb_visible(
+            vp,
+            Vec3::new(-1.0, -1.0, 9.0),
+            Vec3::new(1.0, 1.0, 11.0)
+        ));
+    }
+
+    #[test]
+    fn huge_box_around_camera_visible() {
+        let vp = test_vp();
+        assert!(aabb_visible(vp, Vec3::splat(-1000.0), Vec3::splat(1000.0)));
     }
 }

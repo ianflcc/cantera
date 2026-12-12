@@ -861,7 +861,28 @@ impl CanteraApp {
         scene.clear_chunks();
         let mut limited = false;
         for (chunk, quads) in &self.chunks {
-            limited |= !scene.set_chunk(&rs.device, *chunk, quads, |q| self.uv_of(q));
+            limited |= !scene.set_chunk(&rs.device, &rs.queue, *chunk, quads, |q| self.uv_of(q));
+        }
+        self.preview_limited = limited;
+    }
+
+    fn upload_chunks(&mut self, keys: impl IntoIterator<Item = IVec3>) {
+        if BlockId::from_index(self.uvs.len() as u32).is_some() {
+            self.refresh_uvs();
+        }
+        let Some(rs) = &self.render else {
+            return;
+        };
+        let mut renderer = rs.renderer.write();
+        let Some(scene) = renderer.callback_resources.get_mut::<SceneResources>() else {
+            return;
+        };
+        let mut limited = self.preview_limited;
+        for chunk in keys {
+            let quads = self.chunks.get(&chunk).map(Vec::as_slice).unwrap_or(&[]);
+            if !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.uv_of(q)) {
+                limited = true;
+            }
         }
         self.preview_limited = limited;
     }
@@ -1309,7 +1330,7 @@ impl CanteraApp {
                 self.chunks.insert(chunk, quads);
             }
         }
-        self.upload_all();
+        self.upload_chunks(dirty);
     }
 
     fn replace_window(&mut self, ctx: &egui::Context) {
