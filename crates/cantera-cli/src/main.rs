@@ -52,7 +52,7 @@ enum Command {
 enum BlocksCommand {
     /// Generate the block-state registry from Minecraft client jars
     Build {
-        /// Client jar (.minecraft/versions/<v>/<v>.jar); repeat for several versions
+        /// Client jar (`.minecraft/versions/<v>/<v>.jar`); repeat for several versions
         #[arg(long = "jar", required = true)]
         jars: Vec<PathBuf>,
         /// Where to write the JSON registry
@@ -68,7 +68,7 @@ enum BlocksCommand {
 enum ColorsCommand {
     /// Generate a color table from Minecraft client jars and resource packs
     Build {
-        /// Client jar (.minecraft/versions/<v>/<v>.jar); repeat for several versions
+        /// Client jar (`.minecraft/versions/<v>/<v>.jar`); repeat for several versions
         #[arg(long = "jar", required = true)]
         jars: Vec<PathBuf>,
         /// Resource pack zip layered on top of the jars; repeat, later ones win

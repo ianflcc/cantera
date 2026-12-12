@@ -200,8 +200,8 @@ front ends; the `cantera` binary lives in `cantera-cli` and the desktop app in
 
 ### cantera-world
 
-`cantera-world` is the engine for huge builds made from code (the base of the
-upcoming Python API). A `World` stores blocks sparsely in 16³ sections, so
+`cantera-world` is the engine for huge builds made from code, and the base of
+the Python API (`cantera-py`, below). A `World` stores blocks sparsely in 16³ sections, so
 empty space costs nothing and a solid section costs a few bytes. Shapes
 (`Cuboid`, `Ellipsoid`, `Cylinder`, `Prism`) are filled, replaced or cleared in
 parallel with a block or a seeded weighted `mix`, and `World::save` streams
@@ -232,6 +232,33 @@ VIRTUAL_ENV=$PWD/.venv PATH=$PWD/.venv/bin:$PATH maturin develop -m crates/cante
 .venv/bin/python -m pytest crates/cantera-py/tests
 CANTERA_TEST_PYTHON=$PWD/.venv/bin/python cargo test -p cantera-cli --test run   # cantera run
 ```
+
+What the Python package does, in short (the user guide is
+[`crates/cantera-py/README.md`](crates/cantera-py/README.md)):
+
+- build with whole-shape calls (`box`, `sphere`, `polygon`, `fill`, `mix`...),
+  with no loop over blocks, and save `.litematic` / `.schem`;
+- reuse parts with templates (`copy`, `paste` with rotation and mirror that turn
+  block states, `paste_many`);
+- generate terrain, noise, roads and scattered trees with numpy;
+- look at the result (`render`) and find what would break in the game
+  (`check`, `describe`, `fingerprint`);
+- `cantera.guide()`, a stdio MCP server (`python -m cantera.mcp`) and a Claude
+  Code skill (`skills/cantera-build`) so an agent can run that loop alone.
+
+Documentation map:
+
+| Where | What |
+|---|---|
+| `crates/cantera-py/README.md` | Python user guide, API overview, measured performance |
+| `crates/cantera-py/python/cantera/AGENTS.md` | the guide an agent reads (`cantera.guide()`) |
+| `crates/cantera-py/examples/README.md` | the examples and how they are tested |
+| `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` | the phases (1-8), their status and numbers |
+| `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md` | how the engine works and why (decisions W1-W21, in Spanish) |
+| `docs/superpowers/specs/2026-12-10-cantera-design.md` | the converter design and decision log |
+| `CHANGELOG.md` | what each phase added |
+
+Rust API docs: `cargo doc --workspace --no-deps --open`.
 
 ## License
 

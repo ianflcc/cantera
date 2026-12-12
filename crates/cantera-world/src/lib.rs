@@ -1,6 +1,20 @@
 //! Huge Minecraft builds stored sparsely in 16³ sections, edited with
 //! parallel shape operations and streamed to `.schem` / `.litematic`
 //! without ever building the dense block array.
+//!
+//! - [`World`] holds the blocks; shapes ([`Cuboid`], [`Ellipsoid`],
+//!   [`Cylinder`], [`Prism`]) are filled with a [`Pattern`] (one block or a
+//!   seeded [`mix`]).
+//! - [`Template`] copies and pastes parts with turns and mirrors ([`Orient`]),
+//!   sharing sections until they are edited.
+//! - Terrain: [`NoiseSpec`], `World::terrain`, `scatter`, `smooth`, `erode`.
+//! - Looking at a build: `World::check` ([`CheckOptions`] / [`CheckReport`]),
+//!   `World::describe` and `World::fingerprint`.
+//! - `World::save` streams to `.schem` or `.litematic`.
+//!
+//! Block ids ([`BlockId`]) are only meaningful inside one process.
+//! `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`
+//! explains the design.
 
 mod block;
 mod check;

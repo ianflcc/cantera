@@ -1,5 +1,21 @@
 # cantera para agentes: hoja de ruta (Python + núcleo en Rust)
 
+## Estado (2026-12-11)
+
+| Fase | Estado |
+|---|---|
+| 1. Núcleo de mundo | completada |
+| 2. Bindings de Python | completada |
+| 3. Render sin ventana | completada |
+| 4. Plantillas y transformaciones | completada |
+| 5. Generación procedural y numpy | completada |
+| 6. Herramientas para el agente | completada, criterio de cierre verificado con una sesión headless de Claude Code |
+| 7. Integración con la GUI | pendiente |
+| 8. Exportar directo a un mundo | pendiente (opcional) |
+
+Cómo está hecho y por qué: `2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
+Qué añadió cada fase: `CHANGELOG.md`. Guía de uso: `crates/cantera-py/README.md`.
+
 ## Objetivo final
 
 Que un agente (Claude Code u otro) pueda **construir estructuras enormes de
