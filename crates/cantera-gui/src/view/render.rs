@@ -7,7 +7,7 @@ use super::mesher::Quad;
 use bytemuck::{Pod, Zeroable};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
-use glam::{Mat4, UVec3, Vec3};
+use glam::{IVec3, Mat4, Vec3};
 use std::collections::HashMap;
 
 /// Preview face limit; chunks past it are not uploaded (export unaffected).
@@ -231,7 +231,7 @@ pub struct SceneResources {
     uniform_group: wgpu::BindGroup,
     atlas_layout: wgpu::BindGroupLayout,
     atlas_group: Option<wgpu::BindGroup>,
-    chunks: HashMap<UVec3, ChunkBuffers>,
+    chunks: HashMap<IVec3, ChunkBuffers>,
     faces: u64,
 }
 
@@ -463,7 +463,7 @@ impl SceneResources {
     pub fn set_chunk(
         &mut self,
         device: &wgpu::Device,
-        chunk: UVec3,
+        chunk: IVec3,
         quads: &[Quad],
         uv: impl Fn(&Quad) -> [f32; 4],
     ) -> bool {
@@ -653,23 +653,23 @@ mod tests {
     fn a_half_box_shows_half_the_texture() {
         // Top half of the cell: the side faces cover the upper part of the
         // texture, the top keeps its full area.
-        let q = Quad::boxed(UVec3::ZERO, 0, 1, ([0, 8, 0], [16, 16, 16]));
+        let q = Quad::boxed(IVec3::ZERO, 0, 1, ([0, 8, 0], [16, 16, 16]));
         let v = quad_vertices(&q, [0.0, 0.0, 1.0, 1.0]);
         let ts: Vec<f32> = v.iter().map(|v| v.uv[1]).collect();
         assert!(ts.iter().all(|t| *t <= 0.5 + 1e-6), "{ts:?}");
         let ys: Vec<f32> = v.iter().map(|v| v.pos[1]).collect();
         assert!(ys.iter().all(|y| *y >= 0.5 - 1e-6));
-        let bottom_half = Quad::boxed(UVec3::ZERO, 0, 1, ([0, 0, 0], [16, 8, 16]));
+        let bottom_half = Quad::boxed(IVec3::ZERO, 0, 1, ([0, 0, 0], [16, 8, 16]));
         let v = quad_vertices(&bottom_half, [0.0, 0.0, 1.0, 1.0]);
         assert!(v.iter().all(|v| v.uv[1] >= 0.5 - 1e-6));
-        let top = Quad::boxed(UVec3::ZERO, 2, 1, ([0, 0, 0], [16, 8, 16]));
+        let top = Quad::boxed(IVec3::ZERO, 2, 1, ([0, 0, 0], [16, 8, 16]));
         let v = quad_vertices(&top, [0.0, 0.0, 1.0, 1.0]);
         assert!(v.iter().all(|v| (v.pos[1] - 0.5).abs() < 1e-6));
     }
 
     #[test]
     fn a_box_face_points_outward_from_the_box() {
-        let q = Quad::boxed(UVec3::ZERO, 1, 1, ([4, 0, 4], [12, 16, 12]));
+        let q = Quad::boxed(IVec3::ZERO, 1, 1, ([4, 0, 4], [12, 16, 12]));
         let p: Vec<Vec3> = quad_vertices(&q, [0.0, 0.0, 1.0, 1.0])
             .iter()
             .map(|v| Vec3::from(v.pos))
@@ -686,7 +686,7 @@ mod tests {
     fn plant_planes_are_flat_cover_the_cell_and_face_opposite_ways() {
         let planes: Vec<Vec<Vec3>> = (6..=9u8)
             .map(|face| {
-                let q = Quad::boxed(UVec3::ZERO, face, 1, ([0; 3], [16; 3]));
+                let q = Quad::boxed(IVec3::ZERO, face, 1, ([0; 3], [16; 3]));
                 quad_vertices(&q, [0.0, 0.0, 1.0, 1.0])
                     .iter()
                     .map(|v| Vec3::from(v.pos))
@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     fn quad_vertices_face_outward() {
-        let cell = UVec3::new(3, 4, 5);
+        let cell = IVec3::new(3, 4, 5);
         let shades = [0.8, 0.8, 1.0, 0.5, 0.6, 0.6];
         for face in 0..6u8 {
             let q = Quad::cube_face(cell, face, 9);

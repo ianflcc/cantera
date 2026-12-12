@@ -1,5 +1,5 @@
-//! Turns a voxel grid into the faces worth drawing, chunk by chunk: a face
-//! is visible when its neighbor is air or outside the grid.
+//! Turns voxels into the faces worth drawing, one 16³ section at a time: a
+//! face is visible when its neighbor is air or not a full cube.
 
 use super::shape::{shape_of, Box16, Shape, CUBE};
 use cantera_core::EditedGrid;
@@ -7,7 +7,9 @@ use glam::{IVec3, UVec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
-pub const CHUNK: u32 = 16;
+/// Side of a section, in blocks.
+pub const SIDE: i32 = 16;
+pub const SECTION_CELLS: usize = 4096;
 
 /// Outward offset of each face, in the order +X, -X, +Y, -Y, +Z, -Z.
 pub const FACE_DIRS: [IVec3; 6] = [
@@ -19,22 +21,60 @@ pub const FACE_DIRS: [IVec3; 6] = [
     IVec3::NEG_Z,
 ];
 
-/// Read access to a grid of block refs; 0 is air.
+/// The key of the section holding block `p`.
+pub fn section_of(p: IVec3) -> IVec3 {
+    p.div_euclid(IVec3::splat(SIDE))
+}
+
+/// Position inside its section of cell `i` (`x + z*16 + y*256`).
+pub fn local_of(i: usize) -> IVec3 {
+    IVec3::new((i & 15) as i32, (i >> 8) as i32, ((i >> 4) & 15) as i32)
+}
+
+fn index_of(l: IVec3) -> usize {
+    (l.x + l.z * SIDE + l.y * SIDE * SIDE) as usize
+}
+
+/// Read access to blocks addressed by signed coordinates; 0 is air.
 pub trait Voxels {
-    fn size(&self) -> UVec3;
-    fn block(&self, p: UVec3) -> u32;
+    /// Sections that may hold blocks, in no particular order.
+    fn section_keys(&self) -> Vec<IVec3>;
+    /// Fills `out` (`x + z*16 + y*256`) with the section at `key`; `false`
+    /// means it does not exist (all air) and `out` was not written.
+    fn read_section(&self, key: IVec3, out: &mut [u32; SECTION_CELLS]) -> bool;
+    fn block(&self, p: IVec3) -> u32;
     /// How a block is drawn; full cubes unless told otherwise.
     fn shape(&self, _block: u32) -> &Shape {
         &CUBE
     }
 }
 
+/// The grid's cell at `p`, when `p` lies inside it.
+fn grid_cell(grid: &EditedGrid, p: IVec3) -> Option<u32> {
+    let size = grid.size().as_ivec3();
+    (p.cmpge(IVec3::ZERO).all() && p.cmplt(size).all()).then(|| grid.cell(p.as_uvec3()))
+}
+
+/// A grid is the box from the origin to its size; air outside it.
 impl Voxels for EditedGrid {
-    fn size(&self) -> UVec3 {
-        EditedGrid::size(self)
+    fn section_keys(&self) -> Vec<IVec3> {
+        let n = ((self.size() + UVec3::splat(SIDE as u32 - 1)) / SIDE as u32).as_ivec3();
+        (0..n.y)
+            .flat_map(|y| (0..n.z).flat_map(move |z| (0..n.x).map(move |x| IVec3::new(x, y, z))))
+            .collect()
     }
-    fn block(&self, p: UVec3) -> u32 {
-        self.cell(p)
+    fn read_section(&self, key: IVec3, out: &mut [u32; SECTION_CELLS]) -> bool {
+        let base = key * SIDE;
+        if key.cmplt(IVec3::ZERO).any() || base.cmpge(self.size().as_ivec3()).any() {
+            return false;
+        }
+        for (i, cell) in out.iter_mut().enumerate() {
+            *cell = grid_cell(self, base + local_of(i)).unwrap_or(0);
+        }
+        true
+    }
+    fn block(&self, p: IVec3) -> u32 {
+        grid_cell(self, p).unwrap_or(0)
     }
 }
 
@@ -55,11 +95,14 @@ impl<'a> Shaped<'a> {
 }
 
 impl Voxels for Shaped<'_> {
-    fn size(&self) -> UVec3 {
-        self.grid.size()
+    fn section_keys(&self) -> Vec<IVec3> {
+        self.grid.section_keys()
     }
-    fn block(&self, p: UVec3) -> u32 {
-        self.grid.cell(p)
+    fn read_section(&self, key: IVec3, out: &mut [u32; SECTION_CELLS]) -> bool {
+        self.grid.read_section(key, out)
+    }
+    fn block(&self, p: IVec3) -> u32 {
+        Voxels::block(self.grid, p)
     }
     fn shape(&self, block: u32) -> &Shape {
         self.shapes.get(block as usize).unwrap_or(&CUBE)
@@ -72,7 +115,7 @@ pub const CROSS_FACES: std::ops::RangeInclusive<u8> = 6..=9;
 /// One visible face of one cell, or one plane of a plant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quad {
-    pub cell: UVec3,
+    pub cell: IVec3,
     /// Index into [`FACE_DIRS`], or one of [`CROSS_FACES`].
     pub face: u8,
     pub block: u32,
@@ -83,11 +126,11 @@ pub struct Quad {
 
 impl Quad {
     /// A face of the full cube of `cell`.
-    pub fn cube_face(cell: UVec3, face: u8, block: u32) -> Quad {
+    pub fn cube_face(cell: IVec3, face: u8, block: u32) -> Quad {
         Quad::boxed(cell, face, block, ([0; 3], [16; 3]))
     }
 
-    pub fn boxed(cell: UVec3, face: u8, block: u32, (min, max): Box16) -> Quad {
+    pub fn boxed(cell: IVec3, face: u8, block: u32, (min, max): Box16) -> Quad {
         Quad {
             cell,
             face,
@@ -98,92 +141,90 @@ impl Quad {
     }
 }
 
-pub fn chunk_count(size: UVec3) -> UVec3 {
-    (size + UVec3::splat(CHUNK - 1)) / CHUNK
-}
-
-/// `p + d` when it lies inside a grid of `size`.
-pub fn offset(size: UVec3, p: UVec3, d: IVec3) -> Option<UVec3> {
-    let q = p.as_ivec3() + d;
-    (q.cmpge(IVec3::ZERO).all() && q.cmplt(size.as_ivec3()).all()).then(|| q.as_uvec3())
-}
-
-pub fn mesh_chunk(v: &impl Voxels, chunk: UVec3) -> Vec<Quad> {
-    let size = v.size();
-    let lo = chunk * CHUNK;
-    let hi = (lo + UVec3::splat(CHUNK)).min(size);
+/// The faces of the section at `key`. Its cells come from one
+/// `read_section`; a neighbor section is only asked (block by block) for
+/// the cells facing an open-candidate cube face on the border.
+pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
+    let mut cells = [0u32; SECTION_CELLS];
+    if !v.read_section(key, &mut cells) {
+        return Vec::new();
+    }
+    let base = key * SIDE;
     let mut quads = Vec::new();
-    for y in lo.y..hi.y {
-        for z in lo.z..hi.z {
-            for x in lo.x..hi.x {
-                let cell = UVec3::new(x, y, z);
-                let block = v.block(cell);
-                if block == 0 {
-                    continue;
-                }
-                match v.shape(block) {
-                    Shape::Cube => {
-                        for (face, &d) in FACE_DIRS.iter().enumerate() {
-                            let open = match offset(size, cell, d) {
-                                Some(n) => {
-                                    let next = v.block(n);
-                                    next == 0 || *v.shape(next) != Shape::Cube
-                                }
-                                None => true,
-                            };
-                            if open {
-                                quads.push(Quad::cube_face(cell, face as u8, block));
-                            }
-                        }
-                    }
-                    Shape::Boxes(boxes) => {
-                        for b in boxes {
-                            quads.extend((0..6).map(|f| Quad::boxed(cell, f, block, *b)));
-                        }
-                    }
-                    Shape::Cross => {
-                        quads.extend(
-                            CROSS_FACES.map(|f| Quad::boxed(cell, f, block, ([0; 3], [16; 3]))),
-                        );
+    for (i, &block) in cells.iter().enumerate() {
+        if block == 0 {
+            continue;
+        }
+        let local = local_of(i);
+        let cell = base + local;
+        match v.shape(block) {
+            Shape::Cube => {
+                for (face, &d) in FACE_DIRS.iter().enumerate() {
+                    let n = local + d;
+                    let next = if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(SIDE)).all() {
+                        cells[index_of(n)]
+                    } else {
+                        v.block(base + n)
+                    };
+                    if next == 0 || !matches!(v.shape(next), Shape::Cube) {
+                        quads.push(Quad::cube_face(cell, face as u8, block));
                     }
                 }
+            }
+            Shape::Boxes(boxes) => {
+                for b in boxes {
+                    quads.extend((0..6).map(|f| Quad::boxed(cell, f, block, *b)));
+                }
+            }
+            Shape::Cross => {
+                quads.extend(CROSS_FACES.map(|f| Quad::boxed(cell, f, block, ([0; 3], [16; 3]))));
             }
         }
     }
     quads
 }
 
-/// Every non-empty chunk, meshed in parallel.
-pub fn mesh_all(v: &(impl Voxels + Sync)) -> HashMap<UVec3, Vec<Quad>> {
-    let n = chunk_count(v.size());
-    let chunks: Vec<UVec3> = (0..n.y)
-        .flat_map(|y| (0..n.z).flat_map(move |z| (0..n.x).map(move |x| UVec3::new(x, y, z))))
-        .collect();
-    chunks
+/// Every non-empty section, meshed in parallel.
+pub fn mesh_all(v: &(impl Voxels + Sync)) -> HashMap<IVec3, Vec<Quad>> {
+    v.section_keys()
         .into_par_iter()
-        .map(|c| (c, mesh_chunk(v, c)))
+        .map(|k| (k, mesh_chunk(v, k)))
         .filter(|(_, q)| !q.is_empty())
         .collect()
 }
 
-/// Chunks to re-mesh after `cells` changed: their own chunk, plus the
-/// neighbor chunk when a cell sits on a chunk boundary.
-pub fn dirty_chunks(size: UVec3, cells: impl IntoIterator<Item = UVec3>) -> HashSet<UVec3> {
-    let count = chunk_count(size);
+/// The sections `keys`, meshed in parallel. Every key comes back, an empty
+/// one too, so the caller can drop the meshes of sections that emptied.
+pub fn mesh_keys(v: &(impl Voxels + Sync), keys: &HashSet<IVec3>) -> HashMap<IVec3, Vec<Quad>> {
+    keys.par_iter().map(|&k| (k, mesh_chunk(v, k))).collect()
+}
+
+/// Sections to re-mesh after `cells` changed: their own section, plus the
+/// neighbor section when a cell sits on a section boundary.
+pub fn dirty_chunks(cells: impl IntoIterator<Item = IVec3>) -> HashSet<IVec3> {
     let mut out = HashSet::new();
     for cell in cells {
-        let c = cell / CHUNK;
-        out.insert(c);
-        for axis in 0..3 {
-            let mut step = UVec3::ZERO;
-            step[axis] = 1;
-            if cell[axis] % CHUNK == 0 && c[axis] > 0 {
-                out.insert(c - step);
+        let key = section_of(cell);
+        let local = cell - key * SIDE;
+        out.insert(key);
+        for (axis, step) in [IVec3::X, IVec3::Y, IVec3::Z].into_iter().enumerate() {
+            if local[axis] == 0 {
+                out.insert(key - step);
             }
-            if cell[axis] % CHUNK == CHUNK - 1 && c[axis] + 1 < count[axis] {
-                out.insert(c + step);
+            if local[axis] == SIDE - 1 {
+                out.insert(key + step);
             }
         }
+    }
+    out
+}
+
+/// Each key and its six face neighbors.
+pub fn with_neighbors(keys: impl IntoIterator<Item = IVec3>) -> HashSet<IVec3> {
+    let mut out = HashSet::new();
+    for k in keys {
+        out.insert(k);
+        out.extend(FACE_DIRS.map(|d| k + d));
     }
     out
 }
@@ -200,146 +241,192 @@ pub fn remesh_is_big(cells: usize) -> bool {
 mod tests {
     use super::*;
 
-    struct Dense {
-        size: UVec3,
-        cells: Vec<u32>,
+    /// Blocks in a map; every section holding a stored cell (even air)
+    /// exists. Block 1 is a cube, 2 a slab, 3 a plant.
+    #[derive(Default)]
+    struct Map {
+        cells: HashMap<IVec3, u32>,
     }
 
-    impl Dense {
-        fn new(size: UVec3) -> Self {
-            Dense {
-                size,
-                cells: vec![0; (size.x * size.y * size.z) as usize],
+    static SHAPES: std::sync::LazyLock<[Shape; 4]> = std::sync::LazyLock::new(|| {
+        [
+            Shape::Cube,
+            Shape::Cube,
+            Shape::Boxes(vec![([0, 0, 0], [16, 8, 16])]),
+            Shape::Cross,
+        ]
+    });
+
+    impl Map {
+        fn solid(n: i32) -> Self {
+            let mut m = Map::default();
+            for y in 0..n {
+                for z in 0..n {
+                    for x in 0..n {
+                        m.set(IVec3::new(x, y, z), 1);
+                    }
+                }
             }
+            m
         }
-        fn solid(size: UVec3) -> Self {
-            let mut d = Dense::new(size);
-            d.cells.fill(1);
-            d
-        }
-        fn set(&mut self, p: UVec3, b: u32) {
-            let i = p.x + p.z * self.size.x + p.y * self.size.x * self.size.z;
-            self.cells[i as usize] = b;
+        fn set(&mut self, p: IVec3, b: u32) {
+            self.cells.insert(p, b);
         }
     }
 
-    impl Voxels for Dense {
-        fn size(&self) -> UVec3 {
-            self.size
+    impl Voxels for Map {
+        fn section_keys(&self) -> Vec<IVec3> {
+            let keys: HashSet<IVec3> = self.cells.keys().map(|p| section_of(*p)).collect();
+            keys.into_iter().collect()
         }
-        fn block(&self, p: UVec3) -> u32 {
-            self.cells[(p.x + p.z * self.size.x + p.y * self.size.x * self.size.z) as usize]
+        fn read_section(&self, key: IVec3, out: &mut [u32; SECTION_CELLS]) -> bool {
+            let base = key * SIDE;
+            let mut any = false;
+            for (i, cell) in out.iter_mut().enumerate() {
+                let p = base + local_of(i);
+                *cell = self.block(p);
+                any |= self.cells.contains_key(&p);
+            }
+            any
+        }
+        fn block(&self, p: IVec3) -> u32 {
+            self.cells.get(&p).copied().unwrap_or(0)
+        }
+        fn shape(&self, block: u32) -> &Shape {
+            &SHAPES[block as usize]
         }
     }
 
-    fn total(v: &Dense) -> usize {
+    fn total(v: &Map) -> usize {
         mesh_all(v).values().map(Vec::len).sum()
     }
 
     #[test]
     fn solid_cube_has_only_outer_faces() {
-        assert_eq!(total(&Dense::solid(UVec3::splat(10))), 6 * 100);
+        assert_eq!(total(&Map::solid(10)), 6 * 100);
     }
 
     #[test]
     fn no_faces_between_adjacent_blocks() {
-        let mut d = Dense::new(UVec3::new(4, 4, 4));
-        d.set(UVec3::new(1, 1, 1), 1);
-        d.set(UVec3::new(2, 1, 1), 2);
-        assert_eq!(total(&d), 10);
+        let mut m = Map::default();
+        m.set(IVec3::new(1, 1, 1), 1);
+        m.set(IVec3::new(2, 1, 1), 1);
+        assert_eq!(total(&m), 10);
+    }
+
+    #[test]
+    fn section_border_faces_hidden() {
+        let mut m = Map::default();
+        m.set(IVec3::new(15, 0, 0), 1);
+        m.set(IVec3::new(16, 0, 0), 1);
+        assert_eq!(total(&m), 10);
+        let mut neg = Map::default();
+        neg.set(IVec3::new(-1, -1, -1), 1);
+        neg.set(IVec3::new(0, -1, -1), 1);
+        assert_eq!(total(&neg), 10, "also across the zero line");
+    }
+
+    #[test]
+    fn negative_coords_mesh() {
+        let mut m = Map::default();
+        m.set(IVec3::new(-17, -70, -1), 1);
+        let all = mesh_all(&m);
+        assert_eq!(all.len(), 1);
+        let quads = &all[&IVec3::new(-2, -5, -1)];
+        assert_eq!(quads.len(), 6);
+        assert!(quads.iter().all(|q| q.cell == IVec3::new(-17, -70, -1)));
     }
 
     #[test]
     fn chunk_corner_and_edge() {
-        let d = Dense::solid(UVec3::splat(17));
-        assert_eq!(chunk_count(d.size()), UVec3::splat(2));
-        let corner = mesh_chunk(&d, UVec3::ONE);
+        let m = Map::solid(17);
+        assert_eq!(m.section_keys().len(), 8);
+        let corner = mesh_chunk(&m, IVec3::ONE);
         let mut faces: Vec<u8> = corner.iter().map(|q| q.face).collect();
         faces.sort();
         assert_eq!(faces, [0, 2, 4]);
-        assert!(corner.iter().all(|q| q.cell == UVec3::splat(16)));
+        assert!(corner.iter().all(|q| q.cell == IVec3::splat(16)));
         // Edge chunk (1,0,0): x = 16 column, 16 tall and deep; faces on +X,
         // -Y and -Z sides only.
-        let edge = mesh_chunk(&d, UVec3::new(1, 0, 0));
+        let edge = mesh_chunk(&m, IVec3::new(1, 0, 0));
         assert_eq!(edge.len(), 16 * 16 + 16 + 16);
     }
 
     #[test]
     fn single_cell_has_six_faces_in_order() {
-        let mut d = Dense::new(UVec3::splat(3));
-        d.set(UVec3::ONE, 7);
-        let quads = mesh_chunk(&d, UVec3::ZERO);
+        let mut m = Map::default();
+        m.set(IVec3::ONE, 1);
+        let quads = mesh_chunk(&m, IVec3::ZERO);
         let faces: Vec<u8> = quads.iter().map(|q| q.face).collect();
         assert_eq!(faces, [0, 1, 2, 3, 4, 5]);
-        assert!(quads.iter().all(|q| q.block == 7 && q.cell == UVec3::ONE));
+        assert!(quads.iter().all(|q| q.block == 1 && q.cell == IVec3::ONE));
     }
 
     #[test]
     fn empty_chunks_are_omitted() {
-        let mut d = Dense::new(UVec3::splat(40));
-        d.set(UVec3::splat(39), 1);
-        let all = mesh_all(&d);
-        assert_eq!(all.keys().copied().collect::<Vec<_>>(), [UVec3::splat(2)]);
+        let mut m = Map::default();
+        m.set(IVec3::ZERO, 0);
+        m.set(IVec3::splat(39), 1);
+        assert_eq!(m.section_keys().len(), 2);
+        let all = mesh_all(&m);
+        assert_eq!(all.keys().copied().collect::<Vec<_>>(), [IVec3::splat(2)]);
+    }
+
+    #[test]
+    fn mesh_keys_reports_emptied_sections() {
+        let mut m = Map::default();
+        m.set(IVec3::splat(20), 1);
+        let out = mesh_keys(&m, &HashSet::from([IVec3::ONE, IVec3::new(-3, 0, 0)]));
+        assert_eq!(out.len(), 2, "asked keys come back even when empty");
+        assert_eq!(out[&IVec3::ONE].len(), 6);
+        assert!(out[&IVec3::new(-3, 0, 0)].is_empty());
     }
 
     #[test]
     fn edit_marks_only_touched_chunks() {
-        let size = UVec3::splat(48);
-        let inner = dirty_chunks(size, [UVec3::new(20, 20, 20)]);
-        assert_eq!(inner.into_iter().collect::<Vec<_>>(), [UVec3::ONE]);
-        let border = dirty_chunks(size, [UVec3::new(16, 5, 31)]);
+        let inner = dirty_chunks([IVec3::new(20, 20, 20)]);
+        assert_eq!(inner.into_iter().collect::<Vec<_>>(), [IVec3::ONE]);
+        let border = dirty_chunks([IVec3::new(16, 5, 31)]);
         assert_eq!(
             border,
             HashSet::from([
-                UVec3::new(1, 0, 1),
-                UVec3::new(0, 0, 1),
-                UVec3::new(1, 0, 2)
+                IVec3::new(1, 0, 1),
+                IVec3::new(0, 0, 1),
+                IVec3::new(1, 0, 2)
             ])
         );
-        let edge_of_grid = dirty_chunks(size, [UVec3::new(0, 0, 47)]);
+        // No grid edge any more: the corner cell dirties the sections past it.
+        let corner = dirty_chunks([IVec3::new(0, 0, 47)]);
         assert_eq!(
-            edge_of_grid.into_iter().collect::<Vec<_>>(),
-            [UVec3::new(0, 0, 2)]
+            corner,
+            HashSet::from([
+                IVec3::new(0, 0, 2),
+                IVec3::new(-1, 0, 2),
+                IVec3::new(0, -1, 2),
+                IVec3::new(0, 0, 3)
+            ])
+        );
+        let below_zero = dirty_chunks([IVec3::new(-1, 5, 5)]);
+        assert_eq!(
+            below_zero,
+            HashSet::from([IVec3::new(-1, 0, 0), IVec3::new(0, 0, 0)])
         );
     }
 
-    struct Shapes {
-        inner: Dense,
-        shapes: Vec<Shape>,
-    }
-
-    impl Voxels for Shapes {
-        fn size(&self) -> UVec3 {
-            self.inner.size
-        }
-        fn block(&self, p: UVec3) -> u32 {
-            self.inner.block(p)
-        }
-        fn shape(&self, block: u32) -> &Shape {
-            &self.shapes[block as usize]
-        }
-    }
-
-    /// Block 1 is a cube, 2 a slab, 3 a plant.
-    fn shaped(size: UVec3) -> Shapes {
-        Shapes {
-            inner: Dense::new(size),
-            shapes: vec![
-                Shape::Cube,
-                Shape::Cube,
-                Shape::Boxes(vec![([0, 0, 0], [16, 8, 16])]),
-                Shape::Cross,
-            ],
-        }
+    #[test]
+    fn with_neighbors_counts() {
+        assert_eq!(with_neighbors([IVec3::new(-4, 2, 9)]).len(), 7);
+        let two = with_neighbors([IVec3::ZERO, IVec3::X]);
+        assert_eq!(two.len(), 12, "the shared faces count once");
     }
 
     #[test]
     fn a_slab_always_draws_its_six_faces_and_exposes_a_cube_beside_it() {
-        let mut v = shaped(UVec3::splat(3));
-        v.inner.set(UVec3::new(1, 1, 1), 2);
-        assert_eq!(mesh_chunk(&v, UVec3::ZERO).len(), 6);
-        v.inner.set(UVec3::new(0, 1, 1), 1);
-        let quads = mesh_chunk(&v, UVec3::ZERO);
+        let mut m = Map::default();
+        m.set(IVec3::new(1, 1, 1), 2);
+        assert_eq!(mesh_chunk(&m, IVec3::ZERO).len(), 6);
+        m.set(IVec3::new(0, 1, 1), 1);
+        let quads = mesh_chunk(&m, IVec3::ZERO);
         // The slab keeps 6; the cube beside it shows all 6 (the slab does not hide its +X face).
         assert_eq!(quads.len(), 12);
         let slab_faces = quads.iter().filter(|q| q.block == 2).count();
@@ -347,11 +434,19 @@ mod tests {
     }
 
     #[test]
+    fn a_slab_in_the_next_section_does_not_hide_a_cube() {
+        let mut m = Map::default();
+        m.set(IVec3::new(15, 0, 0), 1);
+        m.set(IVec3::new(16, 0, 0), 2);
+        assert_eq!(mesh_chunk(&m, IVec3::ZERO).len(), 6);
+    }
+
+    #[test]
     fn a_plant_is_four_planes_and_does_not_hide_its_neighbors() {
-        let mut v = shaped(UVec3::splat(3));
-        v.inner.set(UVec3::new(1, 1, 1), 3);
-        v.inner.set(UVec3::new(0, 1, 1), 1);
-        let quads = mesh_chunk(&v, UVec3::ZERO);
+        let mut m = Map::default();
+        m.set(IVec3::new(1, 1, 1), 3);
+        m.set(IVec3::new(0, 1, 1), 1);
+        let quads = mesh_chunk(&m, IVec3::ZERO);
         let plant: Vec<u8> = quads
             .iter()
             .filter(|q| q.block == 3)
@@ -359,6 +454,38 @@ mod tests {
             .collect();
         assert_eq!(plant, [6, 7, 8, 9]);
         assert_eq!(quads.iter().filter(|q| q.block == 1).count(), 6);
+    }
+
+    fn edited(size: UVec3) -> EditedGrid {
+        use cantera_core::BlockGrid;
+        let n = (size.x * size.y * size.z) as usize;
+        EditedGrid::new(std::sync::Arc::new(BlockGrid {
+            size,
+            palette: vec!["minecraft:air".into(), "minecraft:stone".into()],
+            cells: vec![1; n],
+        }))
+    }
+
+    #[test]
+    fn grid_adapter_reads_sections_and_air_outside() {
+        let g = edited(UVec3::new(17, 2, 3));
+        let mut keys = g.section_keys();
+        keys.sort_by_key(|k| k.to_array());
+        assert_eq!(keys, [IVec3::ZERO, IVec3::X]);
+        assert_eq!(g.block(IVec3::new(16, 1, 2)), 1);
+        assert_eq!(g.block(IVec3::new(17, 0, 0)), 0);
+        assert_eq!(g.block(IVec3::new(-1, 0, 0)), 0);
+        let mut out = [7; SECTION_CELLS];
+        assert!(!g.read_section(IVec3::NEG_X, &mut out));
+        assert!(!g.read_section(IVec3::new(0, 1, 0), &mut out));
+        assert!(g.read_section(IVec3::X, &mut out));
+        assert_eq!(out[0], 1, "x = 16 is inside");
+        assert_eq!(out[1], 0, "x = 17 is past the grid");
+        // A solid box: only its outer faces.
+        assert_eq!(
+            mesh_all(&g).values().map(Vec::len).sum::<usize>(),
+            2 * (17 * 2 + 17 * 3 + 2 * 3)
+        );
     }
 
     #[test]
@@ -381,7 +508,7 @@ mod tests {
         assert_eq!(*shaped.shape(poppy), Shape::Cross);
         assert_eq!(*shaped.shape(1), Shape::Cube);
         assert_eq!(*shaped.shape(999), Shape::Cube, "unknown refs are cubes");
-        assert_eq!(mesh_chunk(&shaped, UVec3::ZERO).len(), 6 + 4);
+        assert_eq!(mesh_chunk(&shaped, IVec3::ZERO).len(), 6 + 4);
     }
 
     #[test]

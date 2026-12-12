@@ -138,6 +138,11 @@ fn touched(center: UVec3, grid: &EditedGrid, opts: &ToolOptions) -> Vec<UVec3> {
     mirror_cells(&brush_cells(center, opts.brush, size), size, opts.symmetry)
 }
 
+/// `p` as a cell of a grid of `size`, when it lies inside it.
+fn in_grid(size: UVec3, p: IVec3) -> Option<UVec3> {
+    (p.cmpge(IVec3::ZERO).all() && p.cmplt(size.as_ivec3()).all()).then(|| p.as_uvec3())
+}
+
 /// What clicking `hit` with `tool` does; `active` is the block to place or
 /// paint with.
 pub fn apply_tool(
@@ -153,14 +158,16 @@ pub fn apply_tool(
     };
     match tool {
         Tool::Orbit | Tool::Select => ToolAction::Nothing,
-        Tool::Place => match neighbor(grid.size(), hit.cell, hit.face) {
+        Tool::Place => match in_grid(grid.size(), neighbor(hit.cell, hit.face)) {
             Some(at) if active != 0 => set(EditKind::Place, at, active, |now| now == 0),
             _ => ToolAction::Nothing,
         },
-        Tool::Remove => set(EditKind::Remove, hit.cell, 0, |_| true),
-        Tool::Paint if active != 0 => set(EditKind::Paint, hit.cell, active, |now| now != 0),
+        Tool::Remove => set(EditKind::Remove, hit.cell.as_uvec3(), 0, |_| true),
+        Tool::Paint if active != 0 => {
+            set(EditKind::Paint, hit.cell.as_uvec3(), active, |now| now != 0)
+        }
         Tool::Paint => ToolAction::Nothing,
-        Tool::Eyedropper => ToolAction::SetActive(grid.cell(hit.cell)),
+        Tool::Eyedropper => ToolAction::SetActive(grid.cell(hit.cell.as_uvec3())),
     }
 }
 
@@ -169,8 +176,8 @@ pub fn apply_tool(
 pub fn outline_cells(tool: Tool, hit: Hit, size: UVec3, symmetry: Symmetry) -> Vec<UVec3> {
     let center = match tool {
         Tool::Orbit => None,
-        Tool::Place => neighbor(size, hit.cell, hit.face),
-        _ => Some(hit.cell),
+        Tool::Place => in_grid(size, neighbor(hit.cell, hit.face)),
+        _ => Some(hit.cell.as_uvec3()),
     };
     match center {
         Some(c) if tool.uses_brush() => mirror_cells(&[c], size, symmetry),
@@ -310,7 +317,7 @@ mod tests {
     }
 
     const TOP: Hit = Hit {
-        cell: UVec3::new(1, 0, 1),
+        cell: IVec3::new(1, 0, 1),
         face: 2,
     };
 
@@ -326,7 +333,7 @@ mod tests {
     fn place_outside_grid_is_nothing() {
         let g = grid();
         let side = Hit {
-            cell: UVec3::new(2, 0, 1),
+            cell: IVec3::new(2, 0, 1),
             face: 0,
         };
         assert!(matches!(
@@ -353,7 +360,7 @@ mod tests {
                 &g,
                 &ToolOptions::default()
             )),
-            [(TOP.cell, 0)]
+            [(TOP.cell.as_uvec3(), 0)]
         );
     }
 
@@ -369,7 +376,7 @@ mod tests {
                 &g,
                 &ToolOptions::default()
             )),
-            [(TOP.cell, dirt)]
+            [(TOP.cell.as_uvec3(), dirt)]
         );
     }
 
@@ -398,11 +405,17 @@ mod tests {
             outline_cell(Tool::Place, TOP, size),
             Some(UVec3::new(1, 1, 1))
         );
-        assert_eq!(outline_cell(Tool::Paint, TOP, size), Some(TOP.cell));
-        assert_eq!(outline_cell(Tool::Remove, TOP, size), Some(TOP.cell));
+        assert_eq!(
+            outline_cell(Tool::Paint, TOP, size),
+            Some(TOP.cell.as_uvec3())
+        );
+        assert_eq!(
+            outline_cell(Tool::Remove, TOP, size),
+            Some(TOP.cell.as_uvec3())
+        );
         assert_eq!(outline_cell(Tool::Orbit, TOP, size), None);
         let edge = Hit {
-            cell: UVec3::new(2, 0, 1),
+            cell: IVec3::new(2, 0, 1),
             face: 0,
         };
         assert_eq!(outline_cell(Tool::Place, edge, size), None);
@@ -554,7 +567,7 @@ mod tests {
             ..Symmetry::default()
         };
         let hit = Hit {
-            cell: UVec3::new(0, 0, 1),
+            cell: IVec3::new(0, 0, 1),
             face: 2,
         };
         let cells = cells_of(apply_tool(
@@ -575,14 +588,17 @@ mod tests {
             ..Symmetry::default()
         };
         let hit = Hit {
-            cell: UVec3::new(0, 0, 1),
+            cell: IVec3::new(0, 0, 1),
             face: 2,
         };
         let cells = outline_cells(Tool::Paint, hit, size, sym);
         assert_eq!(cells, [UVec3::new(0, 0, 1), UVec3::new(2, 0, 1)]);
         assert!(outline_cells(Tool::Orbit, hit, size, sym).is_empty());
         // Select outlines only the hit cell, never mirrored.
-        assert_eq!(outline_cells(Tool::Select, hit, size, sym), [hit.cell]);
+        assert_eq!(
+            outline_cells(Tool::Select, hit, size, sym),
+            [hit.cell.as_uvec3()]
+        );
     }
 
     #[test]

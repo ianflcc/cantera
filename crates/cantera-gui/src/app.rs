@@ -14,7 +14,7 @@ use crate::tools::{
 };
 use crate::view::atlas::{block_keys, block_tiles, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
-use crate::view::mesher::{dirty_chunks, mesh_all, mesh_chunk, remesh_is_big, Quad, Shaped};
+use crate::view::mesher::{dirty_chunks, mesh_all, mesh_keys, remesh_is_big, Quad, Shaped};
 use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use crate::view::shape::texture_sources;
@@ -22,9 +22,10 @@ use cantera_core::{
     format_count, version, BlockFaces, FillMode, ModelParams, PaletteSource, SizeSpec, Stage, Up,
     PRESETS,
 };
+use cantera_world::IBox;
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
-use glam::{Mat4, UVec3, Vec2, Vec3};
+use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -76,7 +77,7 @@ struct Confirm {
 
 struct Meshed {
     gen: u64,
-    chunks: HashMap<UVec3, Vec<Quad>>,
+    chunks: HashMap<IVec3, Vec<Quad>>,
 }
 
 pub struct CanteraApp {
@@ -106,7 +107,7 @@ pub struct CanteraApp {
     atlas_texture: Option<egui::TextureHandle>,
     /// Atlas UVs of each face, per block ref of the edited grid.
     uvs: Vec<[[f32; 4]; 6]>,
-    chunks: HashMap<UVec3, Vec<Quad>>,
+    chunks: HashMap<IVec3, Vec<Quad>>,
     mesh_gen: u64,
     mesh_tx: Sender<Meshed>,
     mesh_rx: Receiver<Meshed>,
@@ -1301,8 +1302,8 @@ impl CanteraApp {
             return;
         };
         let shaped = Shaped::new(grid);
-        for chunk in dirty_chunks(grid.size(), cells.iter().copied()) {
-            let quads = mesh_chunk(&shaped, chunk);
+        let dirty = dirty_chunks(cells.iter().map(|c| c.as_ivec3()));
+        for (chunk, quads) in mesh_keys(&shaped, &dirty) {
             if quads.is_empty() {
                 self.chunks.remove(&chunk);
             } else {
@@ -1618,7 +1619,9 @@ impl CanteraApp {
                 1.0 - (pos.y - rect.min.y) / rect.height() * 2.0,
             );
             let (origin, dir) = self.camera.ray(ndc, aspect);
-            pick(self.project.edited.as_ref()?, origin, dir)
+            let grid = self.project.edited.as_ref()?;
+            let bounds = IBox::new(IVec3::ZERO, grid.size().as_ivec3() - IVec3::ONE);
+            pick(grid, bounds, origin, dir)
         });
         if response.clicked() && self.tool != Tool::Orbit {
             if let Some(hit) = hover {
@@ -1660,12 +1663,12 @@ impl CanteraApp {
         if self.tool == Tool::Select {
             if self.selecting {
                 if let Some(sel) = self.selection.as_mut() {
-                    sel.b = hit.cell;
+                    sel.b = hit.cell.as_uvec3();
                 }
             } else {
                 self.selection = Some(Selection {
-                    a: hit.cell,
-                    b: hit.cell,
+                    a: hit.cell.as_uvec3(),
+                    b: hit.cell.as_uvec3(),
                 });
             }
             self.selecting = !self.selecting;
