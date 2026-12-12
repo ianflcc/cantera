@@ -138,6 +138,22 @@ impl EditedWorld {
         self.layer(p)
     }
 
+    /// A box around every block shown: the base's bounds and the non-air
+    /// edits. Larger than needed where edits cleared base blocks.
+    pub fn bounds(&self) -> Option<IBox> {
+        let edits = self
+            .edits
+            .par_iter()
+            .filter_map(|(&key, s)| {
+                crate::world::section_bounds(key, s, |b| b != NO_EDIT && !b.is_air())
+            })
+            .reduce_with(|a, b| a.union(&b));
+        match (self.base.bounds(), edits) {
+            (Some(a), Some(b)) => Some(a.union(&b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Number of edited cells.
     pub fn edit_count(&self) -> u64 {
         self.edits

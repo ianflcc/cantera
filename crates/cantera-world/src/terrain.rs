@@ -770,6 +770,12 @@ impl BlockId {
     pub fn from_index(index: u32) -> Option<BlockId> {
         crate::block::known(index).then_some(BlockId(index))
     }
+
+    /// Interns `id` without checking the registry, like ids read from
+    /// files: for names that came from a model's palette or a mod.
+    pub fn intern(id: &str) -> BlockId {
+        crate::block::intern_unchecked(id)
+    }
 }
 
 #[cfg(test)]

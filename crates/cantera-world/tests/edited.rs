@@ -292,3 +292,41 @@ fn plan_replace_matches_get() {
     stack.undo(&mut ew);
     assert_eq!(ew.edits(), before.edits());
 }
+
+#[test]
+fn bounds_cover_the_base_and_the_non_air_edits() {
+    let mut base = World::new();
+    base.set(IVec3::new(-3, 0, 2), block("stone"));
+    let mut w = EditedWorld::new(Arc::new(base));
+    assert_eq!(
+        w.bounds(),
+        Some(IBox::new(IVec3::new(-3, 0, 2), IVec3::new(-3, 0, 2)))
+    );
+    let e = w.plan_set(
+        EditKind::Place,
+        &[
+            (IVec3::new(40, -60, 2), block("dirt")),
+            (IVec3::new(90, 0, 0), BlockId::AIR),
+        ],
+    );
+    w.apply(&e);
+    assert_eq!(
+        w.bounds(),
+        Some(IBox::new(IVec3::new(-3, -60, 2), IVec3::new(40, 0, 2)))
+    );
+    let e = w.plan_fill(
+        EditKind::Region,
+        IBox::new(IVec3::splat(100), IVec3::splat(131)),
+        block("glass"),
+    );
+    w.apply(&e);
+    assert_eq!(w.bounds().unwrap().max, IVec3::splat(131));
+    assert_eq!(EditedWorld::new(Arc::new(World::new())).bounds(), None);
+}
+
+#[test]
+fn intern_keeps_modded_ids() {
+    let b = BlockId::intern(" Foo:Baz ");
+    assert_eq!(&*b.name(), "foo:baz");
+    assert_eq!(BlockId::intern("stone"), block("stone"));
+}

@@ -121,7 +121,7 @@ impl World {
     pub fn bounds(&self) -> Option<IBox> {
         self.sections
             .par_iter()
-            .filter_map(|(&key, s)| section_bounds(key, s))
+            .filter_map(|(&key, s)| section_bounds(key, s, |b| !b.is_air()))
             .reduce_with(|a, b| a.union(&b))
     }
 
@@ -218,14 +218,20 @@ impl World {
 }
 
 /// Box of the non-air blocks of one section.
-fn section_bounds(key: IVec3, s: &Section) -> Option<IBox> {
+/// The box around the cells of the section at `key` whose block passes
+/// `keep` (asked once per palette entry).
+pub(crate) fn section_bounds(
+    key: IVec3,
+    s: &Section,
+    keep: impl Fn(BlockId) -> bool,
+) -> Option<IBox> {
     let full = IBox::of_section(key);
     match s {
-        Section::Uniform(b) => (!b.is_air()).then_some(full),
+        Section::Uniform(b) => keep(*b).then_some(full),
         Section::Paletted { palette, .. } => {
-            let air: Vec<bool> = palette.iter().map(|b| b.is_air()).collect();
+            let kept: Vec<bool> = palette.iter().map(|&b| keep(b)).collect();
             let mut found: Option<IBox> = None;
-            for i in (0..VOLUME).filter(|&i| !air[s.palette_index(i)]) {
+            for i in (0..VOLUME).filter(|&i| kept[s.palette_index(i)]) {
                 let i = i as i32;
                 let p = full.min + IVec3::new(i % SIDE, i / (SIDE * SIDE), (i / SIDE) % SIDE);
                 let cell = IBox { min: p, max: p };
