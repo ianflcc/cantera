@@ -6,12 +6,12 @@ Las decisiones numeradas (W22–W33) están también en
 
 | Sección | Estado |
 |---|---|
-| 1. Arquitectura y piezas | reescrita para el diseño optimizado (2026-12-11); falta que Ian revise el texto |
-| 2. Migración de la GUI a `EditedWorld` | reescrita, falta revisarla |
-| 3. Render de mundos grandes en la GUI | nueva, falta revisarla |
-| 4. Errores y casos raros | reescrita, falta revisarla |
-| 5. Pruebas y criterio de cierre | reescrita, falta revisarla |
-| 6. Orden por hitos | reescrita, falta revisarla |
+| 1. Arquitectura y piezas | implementada (2026-12-12) |
+| 2. Migración de la GUI a `EditedWorld` | implementada (2026-12-12) |
+| 3. Render de mundos grandes en la GUI | implementada (2026-12-12) |
+| 4. Errores y casos raros | implementada (2026-12-12) |
+| 5. Pruebas y criterio de cierre | verificada en `--release` (2026-12-12) |
+| 6. Orden por hitos | todos los hitos 1–6 completados (2026-12-12) |
 
 **Historia del documento.** La primera versión (commit `b70081d`) tenía la
 sección 1 aprobada con un subproceso en frío por recarga, un volcado `.cworld`

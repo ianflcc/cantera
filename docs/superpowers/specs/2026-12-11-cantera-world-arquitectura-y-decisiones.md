@@ -12,10 +12,10 @@ en el mismo cambio.
 |---|---|---|
 | `cantera-core` | Conversión de modelos 3D a `BlockGrid` (importar, muestrear, paletas, escribir `.schem`/`.litematic`). Sin salida por terminal. | |
 | `cantera-world` | Mundo disperso para construcciones enormes: secciones, patrones, formas, plantillas, terreno, ruido, `check`, `describe`, `fingerprint`, exportación en streaming. Sin Python ni GPU. | `cantera-core` (tabla de bloques) |
-| `cantera-render` | Renderer sin ventana: mallado voraz, cámaras, rasterizador CPU, wgpu offscreen. Lo usan la GUI y Python. | `cantera-world` |
-| `cantera-py` | Paquete `cantera-mc` (`import cantera`): PyO3 0.30 `abi3-py39`, rust-numpy 0.30, construido con maturin. Más el código Python: `noise`, `layout`, `mcp`, `AGENTS.md`. | los tres anteriores |
+| `cantera-render` | Renderer sin ventana: mallado voraz, cámaras, rasterizador CPU, wgpu offscreen. Lo usa Python (`World.render`). | `cantera-world` |
+| `cantera-py` | Paquete `cantera-mc` (`import cantera`): PyO3 0.30 `abi3-py39`, rust-numpy 0.30, construido con maturin. Más el código Python: `noise`, `layout`, `mcp`, `_worker`, `AGENTS.md`. | los tres anteriores |
 | `cantera-cli` | Binario `cantera`: `convert`, `blocks`, `run` (ejecuta un script con el Python del usuario). | `cantera-core`, `cantera-world` |
-| `cantera-gui` | App de escritorio (egui). | `cantera-core`, `cantera-render` |
+| `cantera-gui` | App de escritorio (egui + wgpu): mallador propio con texturas, formas, fusión greedy, frustum culling, LOD y modo script con recarga en vivo. | `cantera-core`, `cantera-world` |
 
 `cantera-py` no está en `default-members` para que `cargo build` funcione sin
 Python; `cargo test --workspace` y `clippy --workspace` sí lo incluyen.
@@ -90,8 +90,9 @@ lo exige.
   se mide solo (criterion) y la GUI puede usarlo después.
 - **W4. wheels abi3** (un wheel por plataforma para Python ≥ 3.9). Consecuencia
   directa en W9: abi3 no ofrece el buffer protocol.
-- **W5. Un solo renderer** (`cantera-render`) para GUI y Python, con
-  rasterizador CPU de respaldo para máquinas sin GPU.
+- **W5. Renderer sin ventana (`cantera-render`)** para Python, con
+  rasterizador CPU de respaldo para máquinas sin GPU. *(Corregido en fase 7:
+  `cantera-gui` mantiene su propio mallador con texturas y formas, ver W22.)*
 
 ### Fase 4: plantillas
 
@@ -258,13 +259,29 @@ vacía, con solo la skill `cantera-build`, construyó una aldea (6 casas, calles
 `check()` limpio, que se repitió por separado. Es una corrida, no una
 estadística.
 
+### Verificación del criterio de la fase 7
+
+Medido en `--release` con el worker real (`cantera._worker`) + `Pool` +
+`ScriptSession` + `mesh_keys` + `recheck` (`tests/worker.rs::measure_reload_latency`,
+5 repeticiones cambiando 1 bloque por guardado; añadir 20 ms de debounce de
+`notify`):
+
+| Ejemplo | Primera carga | Mediana recarga (total) | Script | Sobrecarga | Objetivo |
+|---|---:|---:|---:|---:|---|
+| `pueblo.py` (160×160, 1.06 M bloques) | 68.3 ms | 21.2 ms (+20 ms debounce ≈ 41 ms) | 17.7 ms | 3.5 ms | total < 150 ms |
+| `ciudad.py` (320×320, 6.4 M bloques) | 190.4 ms | 94.6 ms | 86.5 ms | 8.1 ms (+20 ms ≈ 28 ms) | sobrecarga < 150 ms |
+| `terreno.py` (2000×2000) | 2770.9 ms | 608.8 ms | 509.8 ms | 98.4 ms (+20 ms ≈ 118 ms) | sobrecarga < 150 ms |
+
+Las ediciones a mano sobreviven la recarga y `w.apply_edits(...)` en Python
+produce la misma huella que `EditedWorld::materialize()` (verificado por
+`script::tests::edits_json_roundtrip_matches_python`).
+
 ## 4. Qué no está cubierto
 
 - **Comprobación dentro del juego.** Las escaleras y puertas rotadas, y las
   reglas de `check`, se prueban por estado de bloque y contra tablas; falta
   abrir los `.litematic` de los ejemplos en Minecraft con Litematica.
-- **Fases 7 y 8** (recarga en vivo en la GUI, exportar a mundo `.mca`): ver la
-  hoja de ruta.
+- **Fase 8** (exportar a mundo `.mca`): ver la hoja de ruta.
 - **`check` no conoce todas las reglas del juego**: no valida tamaños de
   portales, spawn de mobs, redstone ni que un bloque con gravedad (arena,
   grava) tenga apoyo; las reglas de soporte cubren los casos más comunes.

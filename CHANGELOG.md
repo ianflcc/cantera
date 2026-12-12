@@ -6,6 +6,23 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## Phase 7: GUI scripts and live reload (2026-12-12)
+
+- `cantera-world`: `EditedWorld` + `WorldEditStack` (sparse hand-edit layer
+  with box-aware undo), xxh3 section deltas (`delta_since`, `apply_delta`,
+  binary wire encoding), incremental `check_sections` / `check_too_new` /
+  `check_floating`, and the `*.edits.json` sidecar format.
+- `cantera-py`: `World.apply_edits`, GUI-mode `save()` registration, `_delta`
+  and the hot single-use `cantera._worker` process.
+- `cantera-core`: shared Python interpreter finder (`cantera_core::python`).
+- `cantera-gui`: migrated to `EditedWorld` and signed `IVec3` coordinates
+  (project format 2, backward-compatible with format 1); greedy face merging
+  with repeating atlas UVs, frustum culling, GPU buffer reuse and far-chunk
+  LOD; script mode with worker pool, debounced `notify` + `mtime` watcher,
+  auto-saved `.edits.json`, incremental `check()` and collapsible Output /
+  Errors / Checks panel.
+- Added `terreno.py` (2000 x 2000 terrain example).
+
 ## Phase 6: tools for agents (2026-12-11)
 
 - `World.check()`: unsupported torches, plants, carpets, rails, signs, ladders,
@@ -41,7 +58,7 @@ behind each choice in
 ## Phase 3: renderer without a window (2026-12-11)
 
 - `cantera-render`: greedy meshing, incremental updates, wgpu offscreen with a
-  CPU fallback; the GUI uses it too.
+  CPU fallback.
 - `World.render` with `iso`, `top`, `side`, `slice` and free-camera views,
   region zoom, grid and axes; `Image`.
 

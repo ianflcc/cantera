@@ -57,6 +57,19 @@ def test_examples_save(tmp_path):
     assert not summary.warnings
 
 
+def test_terreno_example_small_is_clean_and_deterministic():
+    pytest.importorskip("numpy")
+    import terreno
+
+    w1 = terreno.build(size=64)
+    w2 = terreno.build(size=64)
+    assert w1.fingerprint() == w2.fingerprint()
+    report = w1.check()
+    assert report.ok, str(report)
+    assert w1.count("water") > 0
+    assert w1.count("grass_block") > 0
+
+
 def test_the_guide_ships_with_the_package():
     import cantera
 

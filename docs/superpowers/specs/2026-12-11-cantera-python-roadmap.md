@@ -10,7 +10,7 @@
 | 4. Plantillas y transformaciones | completada |
 | 5. Generación procedural y numpy | completada |
 | 6. Herramientas para el agente | completada, criterio de cierre verificado con una sesión headless de Claude Code |
-| 7. Integración con la GUI | pendiente |
+| 7. Integración con la GUI | completada (2026-12-12) |
 | 8. Exportar directo a un mundo | pendiente (opcional) |
 
 Cómo está hecho y por qué: `2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
