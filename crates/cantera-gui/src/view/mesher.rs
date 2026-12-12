@@ -104,7 +104,14 @@ impl Voxels for Shaped<'_> {
 /// Faces of the two crossed planes of a plant, after the six box faces.
 pub const CROSS_FACES: std::ops::RangeInclusive<u8> = 6..=9;
 
-/// One visible face of one cell, or one plane of a plant.
+/// Normal and two tangent axes `(d, u, v)` of box face `0..6`.
+pub fn face_axes(face: u8) -> (usize, usize, usize) {
+    let d = (face / 2) as usize;
+    (d, (d + 1) % 3, (d + 2) % 3)
+}
+
+/// One visible face of one cell (or a greedy-merged rectangle of full cubes),
+/// or one plane of a plant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quad {
     pub cell: IVec3,
@@ -114,12 +121,29 @@ pub struct Quad {
     /// The box this face belongs to, in sixteenths of the cell.
     pub min: [u8; 3],
     pub max: [u8; 3],
+    /// Cells covered along the face's two tangent axes (`[1, 1]` when unmerged).
+    pub span: [u16; 2],
+    /// Side of one grid cell in blocks (`1` at full detail; `2` or `4` for LOD).
+    pub scale: u8,
 }
 
 impl Quad {
     /// A face of the full cube of `cell`.
     pub fn cube_face(cell: IVec3, face: u8, block: u32) -> Quad {
-        Quad::boxed(cell, face, block, ([0; 3], [16; 3]))
+        Quad::merged_cube_face(cell, face, block, [1, 1], 1)
+    }
+
+    /// A greedy-merged rectangle of full-cube faces starting at `cell`.
+    pub fn merged_cube_face(cell: IVec3, face: u8, block: u32, span: [u16; 2], scale: u8) -> Quad {
+        Quad {
+            cell,
+            face,
+            block,
+            min: [0; 3],
+            max: [16; 3],
+            span,
+            scale,
+        }
     }
 
     pub fn boxed(cell: IVec3, face: u8, block: u32, (min, max): Box16) -> Quad {
@@ -129,13 +153,15 @@ impl Quad {
             block,
             min,
             max,
+            span: [1, 1],
+            scale: 1,
         }
     }
 }
 
-/// The faces of the section at `key`. Its cells come from one
-/// `read_section`; a neighbor section is only asked (block by block) for
-/// the cells facing an open-candidate cube face on the border.
+/// The faces of the section at `key`. Full-cube faces of the same block and
+/// orientation are greedy-merged per layer; non-cube shapes and crossed planes
+/// stay unmerged.
 pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
     let mut cells = [0u32; SECTION_CELLS];
     if !v.read_section(key, &mut cells) {
@@ -143,32 +169,93 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
     }
     let base = key * SIDE;
     let mut quads = Vec::new();
+
+    // Greedy-merge full-cube faces per layer along each of the six directions.
+    let mut mask = [0u32; (SIDE * SIDE) as usize];
+    for (face, &dir) in FACE_DIRS.iter().enumerate() {
+        let (d, u, v_axis) = face_axes(face as u8);
+        for s in 0..SIDE {
+            for b in 0..SIDE {
+                for a in 0..SIDE {
+                    let mut l = [0i32; 3];
+                    l[d] = s;
+                    l[u] = a;
+                    l[v_axis] = b;
+                    let local = IVec3::from_array(l);
+                    let block = cells[index_of(local)];
+                    let visible = if block != 0 && matches!(v.shape(block), Shape::Cube) {
+                        let n = local + dir;
+                        let next =
+                            if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(SIDE)).all() {
+                                cells[index_of(n)]
+                            } else {
+                                v.block(base + n)
+                            };
+                        next == 0 || !matches!(v.shape(next), Shape::Cube)
+                    } else {
+                        false
+                    };
+                    mask[(a + b * SIDE) as usize] = if visible { block } else { 0 };
+                }
+            }
+            for b in 0..SIDE {
+                let mut a = 0;
+                while a < SIDE {
+                    let block = mask[(a + b * SIDE) as usize];
+                    if block == 0 {
+                        a += 1;
+                        continue;
+                    }
+                    let mut w = 1;
+                    while a + w < SIDE && mask[(a + w + b * SIDE) as usize] == block {
+                        w += 1;
+                    }
+                    let mut h = 1;
+                    'grow: while b + h < SIDE {
+                        for k in 0..w {
+                            if mask[(a + k + (b + h) * SIDE) as usize] != block {
+                                break 'grow;
+                            }
+                        }
+                        h += 1;
+                    }
+                    for j in 0..h {
+                        for k in 0..w {
+                            mask[(a + k + (b + j) * SIDE) as usize] = 0;
+                        }
+                    }
+                    let mut l = [0i32; 3];
+                    l[d] = s;
+                    l[u] = a;
+                    l[v_axis] = b;
+                    quads.push(Quad::merged_cube_face(
+                        base + IVec3::from_array(l),
+                        face as u8,
+                        block,
+                        [w as u16, h as u16],
+                        1,
+                    ));
+                    a += w;
+                }
+            }
+        }
+    }
+
+    // Non-cube shapes and crossed planes are emitted unmerged.
     for (i, &block) in cells.iter().enumerate() {
         if block == 0 {
             continue;
         }
-        let local = local_of(i);
-        let cell = base + local;
         match v.shape(block) {
-            Shape::Cube => {
-                for (face, &d) in FACE_DIRS.iter().enumerate() {
-                    let n = local + d;
-                    let next = if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(SIDE)).all() {
-                        cells[index_of(n)]
-                    } else {
-                        v.block(base + n)
-                    };
-                    if next == 0 || !matches!(v.shape(next), Shape::Cube) {
-                        quads.push(Quad::cube_face(cell, face as u8, block));
-                    }
-                }
-            }
+            Shape::Cube => {}
             Shape::Boxes(boxes) => {
+                let cell = base + local_of(i);
                 for b in boxes {
                     quads.extend((0..6).map(|f| Quad::boxed(cell, f, block, *b)));
                 }
             }
             Shape::Cross => {
+                let cell = base + local_of(i);
                 quads.extend(CROSS_FACES.map(|f| Quad::boxed(cell, f, block, ([0; 3], [16; 3]))));
             }
         }
@@ -240,12 +327,13 @@ mod tests {
         cells: HashMap<IVec3, u32>,
     }
 
-    static SHAPES: std::sync::LazyLock<[Shape; 4]> = std::sync::LazyLock::new(|| {
+    static SHAPES: std::sync::LazyLock<[Shape; 5]> = std::sync::LazyLock::new(|| {
         [
             Shape::Cube,
             Shape::Cube,
             Shape::Boxes(vec![([0, 0, 0], [16, 8, 16])]),
             Shape::Cross,
+            Shape::Cube,
         ]
     });
 
@@ -289,8 +377,15 @@ mod tests {
         }
     }
 
+    fn covered_area(quads: &[Quad]) -> usize {
+        quads
+            .iter()
+            .map(|q| usize::from(q.span[0]) * usize::from(q.span[1]))
+            .sum()
+    }
+
     fn total(v: &Map) -> usize {
-        mesh_all(v).values().map(Vec::len).sum()
+        mesh_all(v).values().map(|q| covered_area(q)).sum()
     }
 
     #[test]
@@ -339,9 +434,10 @@ mod tests {
         assert_eq!(faces, [0, 2, 4]);
         assert!(corner.iter().all(|q| q.cell == IVec3::splat(16)));
         // Edge chunk (1,0,0): x = 16 column, 16 tall and deep; faces on +X,
-        // -Y and -Z sides only.
+        // -Y and -Z sides only (3 merged quads covering 16*16 + 16 + 16 faces).
         let edge = mesh_chunk(&m, IVec3::new(1, 0, 0));
-        assert_eq!(edge.len(), 16 * 16 + 16 + 16);
+        assert_eq!(edge.len(), 3);
+        assert_eq!(covered_area(&edge), 16 * 16 + 16 + 16);
     }
 
     #[test]
@@ -482,7 +578,10 @@ mod tests {
         assert_eq!(out[1], 0, "x = 17 is past the box");
         // A solid box: only its outer faces.
         assert_eq!(
-            mesh_all(&w).values().map(Vec::len).sum::<usize>(),
+            mesh_all(&w)
+                .values()
+                .map(|q| covered_area(q))
+                .sum::<usize>(),
             2 * (17 * 2 + 17 * 3 + 2 * 3)
         );
     }
@@ -533,5 +632,134 @@ mod tests {
         assert!(!remesh_is_big(1));
         assert!(!remesh_is_big(20_000));
         assert!(remesh_is_big(20_001));
+    }
+
+    /// Reference unmerged cube-face set for one section: `(cell, face, block)`.
+    fn unmerged_cube_faces(v: &impl Voxels, key: IVec3) -> HashSet<(IVec3, u8, u32)> {
+        let mut cells = [0u32; SECTION_CELLS];
+        if !v.read_section(key, &mut cells) {
+            return HashSet::new();
+        }
+        let base = key * SIDE;
+        let mut out = HashSet::new();
+        for (i, &block) in cells.iter().enumerate() {
+            if block == 0 || !matches!(v.shape(block), Shape::Cube) {
+                continue;
+            }
+            let local = local_of(i);
+            let cell = base + local;
+            for (face, &d) in FACE_DIRS.iter().enumerate() {
+                let n = local + d;
+                let next = if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(SIDE)).all() {
+                    cells[index_of(n)]
+                } else {
+                    v.block(base + n)
+                };
+                if next == 0 || !matches!(v.shape(next), Shape::Cube) {
+                    out.insert((cell, face as u8, block));
+                }
+            }
+        }
+        out
+    }
+
+    /// Expands merged quads into the unit `(cell, face, block)` faces they cover.
+    fn expand_quads(quads: &[Quad]) -> HashSet<(IVec3, u8, u32)> {
+        let mut out = HashSet::new();
+        for q in quads {
+            if q.face >= 6 {
+                continue;
+            }
+            let (_, u, v) = face_axes(q.face);
+            for dv in 0..i32::from(q.span[1]) {
+                for du in 0..i32::from(q.span[0]) {
+                    let mut p = q.cell.to_array();
+                    p[u] += du;
+                    p[v] += dv;
+                    assert!(
+                        out.insert((IVec3::from_array(p), q.face, q.block)),
+                        "overlapping quad at {p:?} face {}",
+                        q.face
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn greedy_same_surface() {
+        // 100 deterministic random 1-section worlds with 2 cube block types (1 and 4).
+        let mut state: u64 = 0x5eed_cafe_1234_5678;
+        let mut next_u32 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 32) as u32
+        };
+        for seed in 0..100 {
+            let mut m = Map::default();
+            for y in 0..SIDE {
+                for z in 0..SIDE {
+                    for x in 0..SIDE {
+                        let r = next_u32() % 5;
+                        let b = match r {
+                            0 | 1 => 1,
+                            2 => 4,
+                            _ => 0,
+                        };
+                        if b != 0 {
+                            m.set(IVec3::new(x, y, z), b);
+                        }
+                    }
+                }
+            }
+            let quads = mesh_chunk(&m, IVec3::ZERO);
+            let covered = expand_quads(&quads);
+            let expected = unmerged_cube_faces(&m, IVec3::ZERO);
+            assert_eq!(covered, expected, "seed {seed}");
+            assert!(quads.len() <= expected.len(), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn flat_floor_is_one_quad() {
+        let mut m = Map::default();
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                m.set(IVec3::new(x, 0, z), 1);
+            }
+        }
+        let quads = mesh_chunk(&m, IVec3::ZERO);
+        assert_eq!(
+            quads.len(),
+            6,
+            "one merged quad per side of the 16x1x16 slab"
+        );
+    }
+
+    #[test]
+    fn different_blocks_not_merged() {
+        let mut m = Map::default();
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                let b = if (x + z) % 2 == 0 { 1 } else { 4 };
+                m.set(IVec3::new(x, 0, z), b);
+            }
+        }
+        let quads = mesh_chunk(&m, IVec3::ZERO);
+        let top = quads.iter().filter(|q| q.face == 2).count();
+        assert_eq!(top, 256);
+    }
+
+    #[test]
+    fn shapes_not_merged() {
+        let mut m = Map::default();
+        for x in 0..4 {
+            m.set(IVec3::new(x, 0, 0), 2); // slab (Shape::Boxes)
+        }
+        let quads = mesh_chunk(&m, IVec3::ZERO);
+        assert_eq!(quads.len(), 4 * 6);
+        assert!(quads.iter().all(|q| q.span == [1, 1] && q.scale == 1));
     }
 }

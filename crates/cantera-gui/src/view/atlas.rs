@@ -142,6 +142,13 @@ impl Atlas {
         self.slots.get(key).copied()
     }
 
+    /// `u0, v0, width, height` of a key's slot (inside the margin).
+    pub fn slot(&self, key: &str) -> Option<[f32; 4]> {
+        self.slots
+            .get(key)
+            .map(|&[u0, v0, u1, v1]| [u0, v0, u1 - u0, v1 - v0])
+    }
+
     pub fn len(&self) -> usize {
         self.slots.len()
     }

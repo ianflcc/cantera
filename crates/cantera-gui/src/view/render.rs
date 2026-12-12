@@ -3,7 +3,7 @@
 //! atlas texture and the camera uniform are shared.
 
 use super::atlas::Atlas;
-use super::mesher::Quad;
+use super::mesher::{face_axes, Quad};
 use bytemuck::{Pod, Zeroable};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
@@ -20,6 +20,7 @@ pub const NO_HIGHLIGHT: u32 = u32::MAX;
 pub struct Vertex {
     pub pos: [f32; 3],
     pub uv: [f32; 2],
+    pub slot: [f32; 4],
     pub shade: f32,
     pub block: u32,
 }
@@ -58,37 +59,51 @@ const CROSS_SHADE: f32 = 0.9;
 /// The four vertices of a quad (draw as triangles 0-1-2 and 0-2-3).
 pub fn quad_vertices(q: &Quad, uv: [f32; 4]) -> [Vertex; 4] {
     let base = q.cell.as_vec3();
-    let at = |s: f32, t: f32| [uv[0] + s * (uv[2] - uv[0]), uv[1] + t * (uv[3] - uv[1])];
+    let slot = [uv[0], uv[1], uv[2] - uv[0], uv[3] - uv[1]];
     if q.face >= 6 {
         let plane = (q.face - 6) as usize;
         return std::array::from_fn(|i| {
             let c = CROSS_CORNERS[plane][i];
-            let [s, t] = CROSS_UVS[plane][i];
             Vertex {
                 pos: [base.x + c[0], base.y + c[1], base.z + c[2]],
-                uv: at(s, t),
+                uv: CROSS_UVS[plane][i],
+                slot,
                 shade: CROSS_SHADE,
                 block: q.block,
             }
         });
     }
     let face = q.face as usize;
-    let (lo, hi) = (
-        Vec3::from(q.min.map(f32::from)) / 16.0,
-        Vec3::from(q.max.map(f32::from)) / 16.0,
-    );
+    let scale = f32::from(q.scale.max(1));
+    let (lo, extent) = if q.span == [1, 1] && q.scale <= 1 {
+        let lo = Vec3::from(q.min.map(f32::from)) / 16.0;
+        let hi = Vec3::from(q.max.map(f32::from)) / 16.0;
+        (lo, hi - lo)
+    } else {
+        let (_, u, v) = face_axes(q.face);
+        let mut ext = [scale; 3];
+        ext[u] = f32::from(q.span[0]) * scale;
+        ext[v] = f32::from(q.span[1]) * scale;
+        (Vec3::ZERO, Vec3::from(ext))
+    };
+    let y_top = if q.span == [1, 1] && q.scale <= 1 {
+        1.0
+    } else {
+        extent.y
+    };
     CORNERS[face].map(|c| {
-        let p = lo + Vec3::from(c) * (hi - lo);
-        // Texture coordinates: sides keep the texture's top up, and a box
-        // smaller than the cell shows the part of the texture it covers.
+        let p = lo + Vec3::from(c) * extent;
+        // Texture coordinates in block units: sides keep the texture's top up,
+        // and a box smaller than the cell shows the part of the texture it covers.
         let (s, t) = match face {
-            0 | 1 => (p.z, 1.0 - p.y),
-            4 | 5 => (p.x, 1.0 - p.y),
+            0 | 1 => (p.z, y_top - p.y),
+            4 | 5 => (p.x, y_top - p.y),
             _ => (p.x, p.z),
         };
         Vertex {
             pos: (base + p).into(),
-            uv: at(s, t),
+            uv: [s, t],
+            slot,
             shade: SHADE[face],
             block: q.block,
         }
@@ -188,16 +203,19 @@ struct Uniforms {
 struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) shade: f32,
-    @location(2) @interpolate(flat) block: u32,
+    @location(1) @interpolate(flat) slot: vec4<f32>,
+    @location(2) shade: f32,
+    @location(3) @interpolate(flat) block: u32,
 };
 
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
-      @location(2) shade: f32, @location(3) block: u32) -> VOut {
+      @location(2) slot: vec4<f32>, @location(3) shade: f32,
+      @location(4) block: u32) -> VOut {
     var out: VOut;
     out.pos = u.view_proj * vec4<f32>(pos, 1.0);
     out.uv = uv;
+    out.slot = slot;
     out.shade = shade;
     out.block = block;
     return out;
@@ -209,7 +227,15 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(atlas, atlas_sampler, in.uv);
+    let local = fract(in.uv);
+    let tex = in.slot.xy + local * in.slot.zw;
+    let texel = textureSampleGrad(
+        atlas,
+        atlas_sampler,
+        tex,
+        dpdx(in.uv) * in.slot.zw,
+        dpdy(in.uv) * in.slot.zw,
+    );
     // Plants and leaves have holes: cut them out.
     if (texel.a < 0.5) {
         discard;
@@ -299,7 +325,11 @@ impl SceneResources {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3, 1 => Float32x2, 2 => Float32, 3 => Uint32
+                        0 => Float32x3,
+                        1 => Float32x2,
+                        2 => Float32x4,
+                        3 => Float32,
+                        4 => Uint32
                     ],
                 })],
             },
@@ -741,5 +771,19 @@ mod tests {
             uvs.sort_by(|a, b| a.partial_cmp(b).unwrap());
             assert_eq!(uvs, [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]);
         }
+    }
+
+    #[test]
+    fn merged_quad_uv_repeats_and_keeps_slot() {
+        // +Y face: d=1, u=Z(2), v=X(0); span=[3, 2] means 3 along Z, 2 along X.
+        let q = Quad::merged_cube_face(IVec3::new(1, 2, 3), 2, 7, [3, 2], 1);
+        let v = quad_vertices(&q, [0.25, 0.5, 0.5, 0.75]);
+        for vert in &v {
+            assert_eq!(vert.slot, [0.25, 0.5, 0.25, 0.25]);
+            assert!((vert.pos[1] - 3.0).abs() < 1e-6);
+        }
+        let mut uvs: Vec<[f32; 2]> = v.iter().map(|v| v.uv).collect();
+        uvs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(uvs, [[0.0, 0.0], [0.0, 3.0], [2.0, 0.0], [2.0, 3.0]]);
     }
 }
