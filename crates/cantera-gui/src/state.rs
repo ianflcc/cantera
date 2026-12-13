@@ -307,6 +307,48 @@ impl Project {
         })
     }
 
+    /// The job that writes the shown world into a Minecraft Java 1.18+ world folder.
+    pub fn export_world_job(
+        &self,
+        folder: PathBuf,
+        opts: cantera_world::WorldOptions,
+    ) -> cantera_core::Result<Job> {
+        let (Some(world), Some(mc)) = (self.world.as_ref(), self.mc) else {
+            return Err(CanteraError::Io(std::io::Error::other(
+                "nothing to export yet; open a model first",
+            )));
+        };
+        Ok(Job::ExportWorld {
+            world: world.materialize(),
+            mc,
+            folder,
+            opts,
+            revision: self.revision,
+        })
+    }
+
+    /// The job that splits the shown world into `.litematic` parts inside `dir`.
+    pub fn export_parts_job(
+        &self,
+        dir: PathBuf,
+        name: String,
+        max_size: cantera_world::UVec3,
+    ) -> cantera_core::Result<Job> {
+        let (Some(world), Some(mc)) = (self.world.as_ref(), self.mc) else {
+            return Err(CanteraError::Io(std::io::Error::other(
+                "nothing to export yet; open a model first",
+            )));
+        };
+        Ok(Job::ExportParts {
+            world: world.materialize(),
+            mc,
+            dir,
+            name,
+            max_size,
+            revision: self.revision,
+        })
+    }
+
     /// The job that saves the project to `path`.
     pub fn save_job(&self, path: PathBuf, active: Option<String>) -> cantera_core::Result<Job> {
         let file = self.to_file(active).ok_or_else(|| {

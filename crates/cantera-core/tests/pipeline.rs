@@ -65,6 +65,7 @@ fn options(dir: &Path, input: PathBuf, output: &str) -> ConvertOptions {
         block: None,
         mc_version: None,
         colors: Some(write_test_table(dir)),
+        dither: false,
     }
 }
 

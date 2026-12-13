@@ -125,7 +125,7 @@ impl Scene {
 pub fn touches(q: &Quad, r: &IBox) -> bool {
     let (lo, hi) = (q.min, q.max());
     (0..3).all(|i| {
-        let (rl, rh) = (r.min[i], r.max[i] + 1);
+        let (rl, rh) = (r.min[i] as f32, (r.max[i] + 1) as f32);
         if lo[i] == hi[i] {
             lo[i] >= rl && lo[i] <= rh
         } else {

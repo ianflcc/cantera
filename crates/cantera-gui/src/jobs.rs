@@ -12,7 +12,7 @@ use cantera_core::{
     match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, GridParams, ModelParams, Pipeline,
     Report, Stage, TextureLibrary, Warning,
 };
-use cantera_world::World;
+use cantera_world::{UVec3, World, WorldOptions};
 use glam::Vec3;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -54,6 +54,24 @@ pub enum Job {
         path: PathBuf,
         revision: u64,
     },
+    /// Writes a snapshot of the edited world directly into a Minecraft Java
+    /// 1.18+ world folder (`region/r.<x>.<z>.mca` + `level.dat`).
+    ExportWorld {
+        world: World,
+        mc: &'static McVersion,
+        folder: PathBuf,
+        opts: WorldOptions,
+        revision: u64,
+    },
+    /// Splits a snapshot of the edited world into `.litematic` tiles inside `dir`.
+    ExportParts {
+        world: World,
+        mc: &'static McVersion,
+        dir: PathBuf,
+        name: String,
+        max_size: UVec3,
+        revision: u64,
+    },
     /// Writes a `.cantera` project.
     SaveProject {
         file: Box<ProjectFile>,
@@ -68,7 +86,7 @@ impl Job {
             Job::Convert { .. } | Job::OpenSchematic { .. } => 0,
             Job::Textures { .. } => 1,
             Job::BuildColors { .. } => 2,
-            Job::Export { .. } => 3,
+            Job::Export { .. } | Job::ExportWorld { .. } | Job::ExportParts { .. } => 3,
             Job::SaveProject { .. } => 4,
         }
     }
@@ -285,6 +303,33 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             world.save(&path, mc, None, report)?;
             report.progress(Stage::Export, 1, 1);
             Ok(Output::Exported { path, revision })
+        }
+        Job::ExportWorld {
+            world,
+            mc,
+            folder,
+            opts,
+            revision,
+        } => {
+            world.save_world(&folder, mc, &opts, report)?;
+            Ok(Output::Exported {
+                path: folder,
+                revision,
+            })
+        }
+        Job::ExportParts {
+            world,
+            mc,
+            dir,
+            name,
+            max_size,
+            revision,
+        } => {
+            world.save_parts(&dir, &name, mc, max_size, None, report)?;
+            Ok(Output::Exported {
+                path: dir,
+                revision,
+            })
         }
         Job::SaveProject {
             file,

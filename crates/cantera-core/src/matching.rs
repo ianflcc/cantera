@@ -1,7 +1,27 @@
 use crate::blocks::Palette;
 use crate::color::{linear_to_oklab, linear_to_srgb8, srgb8_to_linear};
-use glam::Vec3;
+use glam::{UVec3, Vec3};
 use std::collections::HashMap;
+
+/// 3D 4×4×4 ordered Bayer threshold in `[-0.5, 0.5]` for deterministic
+/// spatial dithering in OKLab space.
+fn bayer3d(cell: UVec3) -> f32 {
+    let x = cell.x & 3;
+    let y = cell.y & 3;
+    let z = cell.z & 3;
+    // Bit-interleave the 2-bit coordinates (reversed bit order per axis) into 0..64.
+    let mut v = 0u32;
+    for bit in 0..2 {
+        let bx = (x >> (1 - bit)) & 1;
+        let by = (y >> (1 - bit)) & 1;
+        let bz = (z >> (1 - bit)) & 1;
+        let gx = bx ^ by;
+        let gy = by ^ bz;
+        let gz = bz;
+        v = (v << 3) | (gx << 2) | (gy << 1) | gz;
+    }
+    (v as f32 + 0.5) / 64.0 - 0.5
+}
 
 /// Nearest-palette-color lookup in OKLab, memoized per sRGB8 color.
 pub struct Matcher {
@@ -46,6 +66,26 @@ impl Matcher {
             }
         }
         self.cache.insert(key, best.0);
+        best.0
+    }
+
+    /// Nearest palette block with deterministic 3D ordered dithering in OKLab
+    /// space to soften flat color bands on reduced palettes.
+    pub fn nearest_dithered(&self, linear_rgb: Vec3, cell: UVec3) -> usize {
+        let rgb = [
+            linear_to_srgb8(linear_rgb.x),
+            linear_to_srgb8(linear_rgb.y),
+            linear_to_srgb8(linear_rgb.z),
+        ];
+        let t = bayer3d(cell);
+        let lab = linear_to_oklab(srgb_to_linear(rgb)) + Vec3::new(t * 0.08, t * 0.04, t * 0.04);
+        let mut best = (0, f32::INFINITY);
+        for (i, p) in self.palette_lab.iter().enumerate() {
+            let d = p.distance_squared(lab);
+            if d < best.1 {
+                best = (i, d);
+            }
+        }
         best.0
     }
 }

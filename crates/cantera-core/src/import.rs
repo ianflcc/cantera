@@ -20,8 +20,10 @@ pub struct Imported {
     pub grid: BlockGrid,
     /// World data version the file was written for, when it says.
     pub data_version: Option<i32>,
-    /// Blocks with extra data (chests, signs...) that were left out.
+    /// Number of block entities (chests, signs...) present in the schematic.
     pub block_entities: usize,
+    /// Raw NBT compounds of the block entities, preserved for re-export.
+    pub block_entities_data: Vec<fastnbt::Value>,
 }
 
 fn bad(msg: impl Into<String>) -> CanteraError {
@@ -130,7 +132,7 @@ struct Sponge {
     size: UVec3,
     palette: BTreeMap<String, i32>,
     data: ByteArray,
-    block_entities: usize,
+    block_entities: Vec<fastnbt::Value>,
 }
 
 /// Sizes are stored as unsigned shorts.
@@ -146,7 +148,7 @@ fn read_sponge(raw: &[u8]) -> Result<Sponge> {
             size: axes(s.width, s.height, s.length),
             palette: s.blocks.palette,
             data: s.blocks.data,
-            block_entities: s.blocks.block_entities.len(),
+            block_entities: s.blocks.block_entities,
         });
     }
     let s: SpongeV2 = fastnbt::from_bytes(raw).map_err(|e| bad(e.to_string()))?;
@@ -155,7 +157,7 @@ fn read_sponge(raw: &[u8]) -> Result<Sponge> {
         size: axes(s.width, s.height, s.length),
         palette: s.palette,
         data: s.block_data,
-        block_entities: s.block_entities.len(),
+        block_entities: s.block_entities,
     })
 }
 
@@ -209,7 +211,8 @@ fn read_schem(raw: &[u8]) -> Result<Imported> {
             cells,
         },
         data_version: sponge.data_version,
-        block_entities: sponge.block_entities,
+        block_entities: sponge.block_entities.len(),
+        block_entities_data: sponge.block_entities,
     })
 }
 
@@ -289,6 +292,7 @@ fn read_structure(raw: &[u8]) -> Result<Imported> {
         data_version: f.data_version,
         // The file lists every block, not block entities: nothing is known.
         block_entities: 0,
+        block_entities_data: Vec::new(),
     })
 }
 
@@ -363,9 +367,9 @@ fn read_litematic(raw: &[u8]) -> Result<Imported> {
     check_size(size)?;
     let mut palette = Palette::new();
     let mut cells = vec![0u16; cells_of(size)];
-    let mut block_entities = 0;
+    let mut block_entities_data: Vec<fastnbt::Value> = Vec::new();
     for (region, (min, rsize)) in lite.regions.values().zip(&extents) {
-        block_entities += region.tile_entities.len();
+        block_entities_data.extend(region.tile_entities.iter().cloned());
         let count = cells_of(*rsize);
         if count == 0 {
             continue;
@@ -407,7 +411,8 @@ fn read_litematic(raw: &[u8]) -> Result<Imported> {
             cells,
         },
         data_version: lite.minecraft_data_version,
-        block_entities,
+        block_entities: block_entities_data.len(),
+        block_entities_data,
     })
 }
 

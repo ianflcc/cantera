@@ -5,11 +5,14 @@
 use std::io::{self, Write};
 
 pub(crate) const TAG_END: u8 = 0;
-const TAG_BYTE_ARRAY: u8 = 7;
+const TAG_BYTE: u8 = 1;
 const TAG_SHORT: u8 = 2;
 const TAG_INT: u8 = 3;
 const TAG_LONG: u8 = 4;
-const TAG_STRING: u8 = 8;
+const TAG_FLOAT: u8 = 5;
+const TAG_DOUBLE: u8 = 6;
+const TAG_BYTE_ARRAY: u8 = 7;
+pub(crate) const TAG_STRING: u8 = 8;
 const TAG_LIST: u8 = 9;
 pub(crate) const TAG_COMPOUND: u8 = 10;
 const TAG_INT_ARRAY: u8 = 11;
@@ -80,6 +83,11 @@ impl<W: Write> NbtWriter<W> {
         self.w.write_all(&[TAG_END])
     }
 
+    pub(crate) fn byte(&mut self, name: &str, v: i8) -> io::Result<()> {
+        self.header(TAG_BYTE, name)?;
+        self.w.write_all(&v.to_be_bytes())
+    }
+
     pub(crate) fn int(&mut self, name: &str, v: i32) -> io::Result<()> {
         self.header(TAG_INT, name)?;
         self.w.write_all(&v.to_be_bytes())
@@ -95,8 +103,24 @@ impl<W: Write> NbtWriter<W> {
         self.w.write_all(&v.to_be_bytes())
     }
 
+    pub(crate) fn float(&mut self, name: &str, v: f32) -> io::Result<()> {
+        self.header(TAG_FLOAT, name)?;
+        self.w.write_all(&v.to_be_bytes())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn double(&mut self, name: &str, v: f64) -> io::Result<()> {
+        self.header(TAG_DOUBLE, name)?;
+        self.w.write_all(&v.to_be_bytes())
+    }
+
     pub(crate) fn string(&mut self, name: &str, v: &str) -> io::Result<()> {
         self.header(TAG_STRING, name)?;
+        self.raw_string(v)
+    }
+
+    /// A string that is an element of a `TAG_LIST` of `TAG_STRING`.
+    pub(crate) fn list_string(&mut self, v: &str) -> io::Result<()> {
         self.raw_string(v)
     }
 

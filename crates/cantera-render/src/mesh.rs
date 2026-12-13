@@ -3,15 +3,16 @@
 //! (`lod` 1, 2, 3 = cells of 2³, 4³, 8³ blocks) for far views.
 
 use crate::look::{look, Look};
+use cantera_core::shape::{shape_of, Box16, Shape};
 use cantera_world::{BlockId, SectionKind, World};
 use glam::IVec3;
 use rustc_hash::FxHashMap;
 
 /// A flat rectangle of one block face. `size` is 0 along the face's normal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
-    pub min: [i32; 3],
-    pub size: [i32; 3],
+    pub min: [f32; 3],
+    pub size: [f32; 3],
     /// 0:+x 1:-x 2:+y 3:-y 4:+z 5:-z
     pub face: u8,
     pub rgba: [u8; 4],
@@ -29,21 +30,21 @@ impl Quad {
     pub fn corners(&self) -> [[f32; 3]; 4] {
         let d = self.axis();
         let (u, v) = ((d + 1) % 3, (d + 2) % 3);
-        let at = |du: i32, dv: i32| {
+        let at = |du: f32, dv: f32| {
             let mut p = self.min;
             p[u] += du;
             p[v] += dv;
-            [p[0] as f32, p[1] as f32, p[2] as f32]
+            p
         };
         [
-            at(0, 0),
-            at(self.size[u], 0),
+            at(0.0, 0.0),
+            at(self.size[u], 0.0),
             at(self.size[u], self.size[v]),
-            at(0, self.size[v]),
+            at(0.0, self.size[v]),
         ]
     }
 
-    pub fn max(&self) -> [i32; 3] {
+    pub fn max(&self) -> [f32; 3] {
         [
             self.min[0] + self.size[0],
             self.min[1] + self.size[1],
@@ -57,7 +58,7 @@ impl Quad {
 }
 
 /// What one section turns into.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub opaque: Vec<Quad>,
     pub clear: Vec<Quad>,
@@ -151,12 +152,14 @@ fn load_grid(world: &World, key: IVec3, lod: u8) -> Option<Grid> {
     Some(Grid { n, cells: out })
 }
 
-/// Whether a face of `a` is seen when `b` is next to it.
-fn exposed(a: &Look, a_id: BlockId, b: &Look, b_id: BlockId) -> bool {
+/// Whether a face of full-cube `a` is seen when `b` is next to it.
+/// Non-cubic neighbors (stairs, slabs, doors, fences...) never hide a full
+/// cube's face.
+fn exposed(a: &Look, a_id: BlockId, b: &Look, b_id: BlockId, b_is_cube: bool) -> bool {
     if a.invisible {
         return false;
     }
-    if b.invisible {
+    if b.invisible || !b_is_cube {
         return true;
     }
     if b.alpha == 255 {
@@ -170,7 +173,38 @@ fn rgba(l: &Look) -> [u8; 4] {
     [l.rgb[0], l.rgb[1], l.rgb[2], l.alpha]
 }
 
-/// Meshes the section at `key`. `lod` 0 is every block.
+fn push_box16(mesh: &mut Mesh, cell: IVec3, (lo, hi): Box16, color: [u8; 4]) {
+    let x0 = cell.x as f32 + lo[0] as f32 / 16.0;
+    let y0 = cell.y as f32 + lo[1] as f32 / 16.0;
+    let z0 = cell.z as f32 + lo[2] as f32 / 16.0;
+    let dx = (hi[0] - lo[0]) as f32 / 16.0;
+    let dy = (hi[1] - lo[1]) as f32 / 16.0;
+    let dz = (hi[2] - lo[2]) as f32 / 16.0;
+    let faces = [
+        ([x0 + dx, y0, z0], [0.0, dy, dz], 0u8), // +x
+        ([x0, y0, z0], [0.0, dy, dz], 1u8),      // -x
+        ([x0, y0 + dy, z0], [dx, 0.0, dz], 2u8), // +y
+        ([x0, y0, z0], [dx, 0.0, dz], 3u8),      // -y
+        ([x0, y0, z0 + dz], [dx, dy, 0.0], 4u8), // +z
+        ([x0, y0, z0], [dx, dy, 0.0], 5u8),      // -z
+    ];
+    let target = if color[3] < 255 {
+        &mut mesh.clear
+    } else {
+        &mut mesh.opaque
+    };
+    for (min, size, face) in faces {
+        target.push(Quad {
+            min,
+            size,
+            face,
+            rgba: color,
+        });
+    }
+}
+
+/// Meshes the section at `key`. `lod` 0 is every block (including non-cubic
+/// shapes like stairs, slabs, doors, fences and plants).
 pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
     let lod = lod.min(MAX_LOD);
     let mut mesh = Mesh {
@@ -185,6 +219,16 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
     let origin = key * 16;
     let mut looks: FxHashMap<BlockId, Look> = FxHashMap::default();
     let mut look_of = |b: BlockId| *looks.entry(b).or_insert_with(|| look(b));
+    let mut shapes: FxHashMap<BlockId, Shape> = FxHashMap::default();
+    let is_cube_cached = |shapes: &mut FxHashMap<BlockId, Shape>, b: BlockId| -> bool {
+        if lod > 0 {
+            return true;
+        }
+        matches!(
+            shapes.entry(b).or_insert_with(|| shape_of(&b.name())),
+            Shape::Cube
+        )
+    };
     // The block just outside a face of the section, for boundary cell (a, b).
     let outside = |face: usize, a: usize, b: usize| -> BlockId {
         let d = face / 2;
@@ -209,7 +253,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                     c[v] = b;
                     let here = grid.at(c[0], c[1], c[2]);
                     let lh = look_of(here);
-                    if lh.invisible {
+                    if lh.invisible || !is_cube_cached(&mut shapes, here) {
                         mask[a + b * n] = None;
                         continue;
                     }
@@ -226,7 +270,8 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                         outside(face, a, b)
                     };
                     let ln = look_of(next);
-                    mask[a + b * n] = exposed(&lh, here, &ln, next).then_some(here);
+                    let next_cube = is_cube_cached(&mut shapes, next);
+                    mask[a + b * n] = exposed(&lh, here, &ln, next, next_cube).then_some(here);
                 }
             }
             // Merge equal neighbours into rectangles.
@@ -255,13 +300,13 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                             mask[a + k + (b + j) * n] = None;
                         }
                     }
-                    let mut min = [origin.x, origin.y, origin.z];
-                    min[d] += (s as i32 + i32::from(positive)) * step;
-                    min[u] += a as i32 * step;
-                    min[v] += b as i32 * step;
-                    let mut size = [0i32; 3];
-                    size[u] = w as i32 * step;
-                    size[v] = h as i32 * step;
+                    let mut min = [origin.x as f32, origin.y as f32, origin.z as f32];
+                    min[d] += ((s as i32 + i32::from(positive)) * step) as f32;
+                    min[u] += (a as i32 * step) as f32;
+                    min[v] += (b as i32 * step) as f32;
+                    let mut size = [0.0f32; 3];
+                    size[u] = (w as i32 * step) as f32;
+                    size[v] = (h as i32 * step) as f32;
                     let quad = Quad {
                         min,
                         size,
@@ -274,6 +319,38 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                         mesh.opaque.push(quad);
                     }
                     a += w;
+                }
+            }
+        }
+    }
+    // Emit non-cubic shapes (stairs, slabs, doors, fences, plants...) at LOD 0.
+    if lod == 0 {
+        for y in 0..n {
+            for z in 0..n {
+                for x in 0..n {
+                    let here = grid.at(x, y, z);
+                    let lh = look_of(here);
+                    if lh.invisible {
+                        continue;
+                    }
+                    let shape = shapes
+                        .entry(here)
+                        .or_insert_with(|| shape_of(&here.name()))
+                        .clone();
+                    let cell = origin + IVec3::new(x as i32, y as i32, z as i32);
+                    let color = rgba(&lh);
+                    match shape {
+                        Shape::Cube => {}
+                        Shape::Boxes(boxes) => {
+                            for b16 in boxes {
+                                push_box16(&mut mesh, cell, b16, color);
+                            }
+                        }
+                        Shape::Cross => {
+                            push_box16(&mut mesh, cell, ([2, 0, 7], [14, 14, 9]), color);
+                            push_box16(&mut mesh, cell, ([7, 0, 2], [9, 14, 14]), color);
+                        }
+                    }
                 }
             }
         }
@@ -301,7 +378,7 @@ mod tests {
             .map(|q| {
                 let d = q.axis();
                 let (u, v) = ((d + 1) % 3, (d + 2) % 3);
-                i64::from(q.size[u]) * i64::from(q.size[v])
+                (q.size[u] * q.size[v]).round() as i64
             })
             .sum()
     }
@@ -346,10 +423,10 @@ mod tests {
         cube(&mut w, IVec3::new(4, 0, 0), IVec3::new(7, 3, 3), "glass");
         let m = mesh_section(&w, IVec3::ZERO, 0);
         // The stone face touching glass is still drawn.
-        assert!(m.opaque.iter().any(|q| q.face == 0 && q.min[0] == 4));
+        assert!(m.opaque.iter().any(|q| q.face == 0 && q.min[0] == 4.0));
         assert!(m.clear.iter().all(|q| q.rgba[3] < 255));
         // The glass face against the stone is hidden by it.
-        assert!(!m.clear.iter().any(|q| q.face == 1 && q.min[0] == 4));
+        assert!(!m.clear.iter().any(|q| q.face == 1 && q.min[0] == 4.0));
         // Two glass blocks side by side hide each other's faces.
         let mut w2 = World::new();
         cube(&mut w2, IVec3::ZERO, IVec3::new(1, 0, 0), "glass");
@@ -403,14 +480,14 @@ mod tests {
     #[test]
     fn quad_corners_follow_the_face() {
         let q = Quad {
-            min: [1, 2, 3],
-            size: [0, 4, 5],
+            min: [1.0, 2.0, 3.0],
+            size: [0.0, 4.0, 5.0],
             face: 0,
             rgba: [0; 4],
         };
         let c = q.corners();
         assert_eq!(c[0], [1.0, 2.0, 3.0]);
         assert_eq!(c[2], [1.0, 6.0, 8.0]);
-        assert_eq!(q.max(), [1, 6, 8]);
+        assert_eq!(q.max(), [1.0, 6.0, 8.0]);
     }
 }

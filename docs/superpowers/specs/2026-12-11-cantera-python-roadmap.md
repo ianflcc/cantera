@@ -11,7 +11,7 @@
 | 5. Generación procedural y numpy | completada |
 | 6. Herramientas para el agente | completada, criterio de cierre verificado con una sesión headless de Claude Code |
 | 7. Integración con la GUI | completada (2026-12-12) |
-| 8. Exportar directo a un mundo | pendiente (opcional) |
+| 8. Exportar directo a un mundo | completada (2026-12-12) |
 
 Cómo está hecho y por qué: `2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 Qué añadió cada fase: `CHANGELOG.md`. Guía de uso: `crates/cantera-py/README.md`.
@@ -311,6 +311,18 @@ sobreviven la recarga.
 
 **Terminado cuando:** una ciudad de 2000×2000 se abre en Minecraft como mundo
 y se puede recorrer sin errores.
+
+**Estado: completada (2026-12-12).** Hecho: escritura directa de regiones
+Anvil `.mca` (Minecraft Java 1.18+) en paralelo con `isLightOn = 0`,
+heightmaps `MOTION_BLOCKING` / `WORLD_SURFACE`, `y_offset` arbitrario,
+preservación de chunks intactos, copias de seguridad automáticas
+(`region.backup-<timestamp>`), generación de `level.dat` para carpetas nuevas
+y exportación particionada a múltiples `.litematic` (`World::save_parts`).
+Expuesto en Python (`World.save_world`, `World.save_parts`), CLI (`cantera
+convert` / `cantera run` con `--world` y `--split`) y GUI (`Export to
+Minecraft world…` y `Export split .litematic…`). Verificado con tests de Rust
+y Python, incluyendo la exportación de un mundo de 2000×2000 (16 regiones,
+15 625 chunks, `level.dat`) en menos de 3 s.
 
 ---
 

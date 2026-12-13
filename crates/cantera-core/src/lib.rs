@@ -21,6 +21,7 @@ pub mod python;
 pub mod registry;
 pub mod report;
 pub mod sample;
+pub mod shape;
 pub mod textures;
 pub mod transform;
 pub mod version;
@@ -63,6 +64,8 @@ pub struct ConvertOptions {
     pub mc_version: Option<String>,
     /// Alternative color table; `None` uses the bundled one.
     pub colors: Option<PathBuf>,
+    /// Apply 3D ordered dithering in OKLab space when matching colors.
+    pub dither: bool,
 }
 
 pub struct ConvertSummary {
@@ -84,6 +87,7 @@ pub fn convert(opts: &ConvertOptions, report: &dyn Report) -> Result<ConvertSumm
         block: opts.block.clone(),
         mc_version: opts.mc_version.clone(),
         colors: opts.colors.clone(),
+        dither: opts.dither,
     };
     // Version, table and palette are checked before the (slow) model load.
     let resolved = params.resolve(report)?;

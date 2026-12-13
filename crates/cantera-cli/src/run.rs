@@ -10,9 +10,28 @@ use std::path::{Path, PathBuf};
 pub struct RunArgs {
     /// Python script that builds something with `import cantera`
     script: PathBuf,
-    /// File the script's bare `w.save()` writes (.litematic or .schem)
+    /// File the script's bare `w.save()` writes (.litematic or .schem),
+    /// or folder when using --world / --split
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Make bare `w.save()` write directly into a Minecraft Java 1.18+ world folder
+    #[arg(long, conflicts_with = "split")]
+    world: bool,
+    /// Vertical offset (blocks) when exporting with --world [default: 0]
+    #[arg(long = "y-offset", default_value_t = 0, allow_hyphen_values = true)]
+    y_offset: i32,
+    /// Biome ID for chunks written with --world [default: minecraft:plains]
+    #[arg(long, default_value = "minecraft:plains")]
+    biome: String,
+    /// Do not back up modified .mca region files when exporting with --world
+    #[arg(long = "no-backup")]
+    no_backup: bool,
+    /// Level name in level.dat when --world creates a new world
+    #[arg(long = "level-name")]
+    level_name: Option<String>,
+    /// Make bare `w.save()` write split .litematic parts of at most N×384×N blocks
+    #[arg(long, value_name = "SIZE")]
+    split: Option<u32>,
     /// Default Minecraft version for `cantera.World()` in the script
     #[arg(long = "mc-version")]
     mc_version: Option<String>,
@@ -32,23 +51,36 @@ pub fn run(args: RunArgs) -> Result<()> {
     if !args.script.is_file() {
         bail!("{} is not a file", args.script.display());
     }
+    let folder_mode = args.world || args.split.is_some();
+    if folder_mode && args.output.is_none() {
+        bail!("--world and --split require -o/--output <folder>");
+    }
     if let Some(out) = &args.output {
-        // Fail now, not after a script that may run for minutes.
-        OutputFormat::from_path(out).map_err(|e| anyhow::anyhow!("{}: {e}", out.display()))?;
-        if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
-            if !dir.is_dir() {
+        if folder_mode {
+            if out.is_file() {
                 bail!(
-                    "{}: the folder {} does not exist",
-                    out.display(),
-                    dir.display()
+                    "{} is a file; --world and --split expect a folder path",
+                    out.display()
                 );
             }
-        }
-        if out.exists() && !args.force {
-            bail!(
-                "{} already exists (use --force to overwrite it)",
-                out.display()
-            );
+        } else {
+            // Fail now, not after a script that may run for minutes.
+            OutputFormat::from_path(out).map_err(|e| anyhow::anyhow!("{}: {e}", out.display()))?;
+            if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+                if !dir.is_dir() {
+                    bail!(
+                        "{}: the folder {} does not exist",
+                        out.display(),
+                        dir.display()
+                    );
+                }
+            }
+            if out.exists() && !args.force {
+                bail!(
+                    "{} already exists (use --force to overwrite it)",
+                    out.display()
+                );
+            }
         }
     }
     if let Some(v) = &args.mc_version {
@@ -64,6 +96,26 @@ pub fn run(args: RunArgs) -> Result<()> {
         cmd.env("CANTERA_OUTPUT", abs);
     } else {
         cmd.env_remove("CANTERA_OUTPUT");
+    }
+    if args.world {
+        cmd.env("CANTERA_OUTPUT_FORMAT", "world");
+        cmd.env("CANTERA_Y_OFFSET", args.y_offset.to_string());
+        cmd.env("CANTERA_BIOME", &args.biome);
+        if args.no_backup {
+            cmd.env("CANTERA_NO_BACKUP", "1");
+        } else {
+            cmd.env_remove("CANTERA_NO_BACKUP");
+        }
+        if let Some(n) = &args.level_name {
+            cmd.env("CANTERA_LEVEL_NAME", n);
+        } else {
+            cmd.env_remove("CANTERA_LEVEL_NAME");
+        }
+    } else if let Some(side) = args.split {
+        cmd.env("CANTERA_OUTPUT_FORMAT", "parts");
+        cmd.env("CANTERA_SPLIT_SIZE", side.to_string());
+    } else {
+        cmd.env_remove("CANTERA_OUTPUT_FORMAT");
     }
     if let Some(v) = &args.mc_version {
         cmd.env("CANTERA_MC_VERSION", v);
@@ -89,7 +141,11 @@ pub fn run(args: RunArgs) -> Result<()> {
         );
     }
     if let Some(out) = &args.output {
-        println!("✔ {} ({})", out.display(), size_of(out));
+        if out.is_dir() {
+            println!("✔ {}", out.display());
+        } else {
+            println!("✔ {} ({})", out.display(), size_of(out));
+        }
     }
     Ok(())
 }

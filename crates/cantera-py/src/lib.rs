@@ -36,6 +36,9 @@ fn _cantera(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(template::load, m)?)?;
     m.add_function(wrap_pyfunction!(template::from_model, m)?)?;
     m.add_class::<world::PySaveSummary>()?;
+    m.add_class::<world::PyWorldSummary>()?;
+    m.add_class::<world::PyPartInfo>()?;
+    m.add_class::<world::PyPartsSummary>()?;
     m.add_function(wrap_pyfunction!(gui::_take_shown, m)?)?;
     m.add_function(wrap_pyfunction!(gui::_delta, m)?)?;
     m.add_function(wrap_pyfunction!(pattern::mix, m)?)?;

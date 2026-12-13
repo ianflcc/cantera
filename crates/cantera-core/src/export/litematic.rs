@@ -41,7 +41,7 @@ struct Region {
     block_state_palette: Vec<State>,
     block_states: LongArray,
     entities: Vec<i32>,
-    tile_entities: Vec<i32>,
+    tile_entities: Vec<fastnbt::Value>,
     pending_block_ticks: Vec<i32>,
     pending_fluid_ticks: Vec<i32>,
 }
@@ -87,6 +87,18 @@ pub(crate) fn pack_bits(values: &[u16], bits: u32) -> Vec<i64> {
 
 /// Writes a gzipped Litematica file with a single region called `name`.
 pub fn write_litematic(grid: &BlockGrid, mc: &McVersion, name: &str, w: impl Write) -> Result<()> {
+    write_litematic_with_entities(grid, mc, name, &[], w)
+}
+
+/// Writes a gzipped Litematica file with a single region called `name` and
+/// preserves `tile_entities`.
+pub fn write_litematic_with_entities(
+    grid: &BlockGrid,
+    mc: &McVersion,
+    name: &str,
+    tile_entities: &[fastnbt::Value],
+    w: impl Write,
+) -> Result<()> {
     let size = || Xyz {
         x: grid.size.x as i32,
         y: grid.size.y as i32,
@@ -110,7 +122,7 @@ pub fn write_litematic(grid: &BlockGrid, mc: &McVersion, name: &str, w: impl Wri
             .collect(),
         block_states: LongArray::new(pack_bits(&grid.cells, bits_for(grid.palette.len()))),
         entities: Vec::new(),
-        tile_entities: Vec::new(),
+        tile_entities: tile_entities.to_vec(),
         pending_block_ticks: Vec::new(),
         pending_fluid_ticks: Vec::new(),
     };

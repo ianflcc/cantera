@@ -1,5 +1,6 @@
 //! What the app remembers between runs, and where Minecraft's jars are.
 
+use crate::i18n::Locale;
 use cantera_core::textures::jar_version;
 use cantera_core::version::{self, McVersion};
 use cantera_core::{GridParams, ModelParams};
@@ -24,6 +25,8 @@ pub struct Settings {
     pub first_run_done: bool,
     /// Optional explicit Python interpreter for running cantera scripts.
     pub python: Option<PathBuf>,
+    /// UI language (`En` or `Es`).
+    pub locale: Locale,
 }
 
 /// Remembers what was last written, so settings are saved as soon as they

@@ -1,6 +1,7 @@
 //! The window: menus, panels, viewport and dialogs. Domain logic lives in
 //! `state`, `jobs` and `view`; this file only wires them to egui.
 
+use crate::i18n::Locale;
 use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
 use crate::project_file::{self, Source};
 use crate::script::{
@@ -167,6 +168,7 @@ pub struct CanteraApp {
     game: Option<&'static version::McVersion>,
     last_dir: Option<PathBuf>,
     first_run_done: bool,
+    locale: Locale,
     autosave: Autosave,
     first_run: Option<Vec<(JarCandidate, bool)>>,
     show_settings: bool,
@@ -300,6 +302,7 @@ impl CanteraApp {
             game: game_version(&settings.jars),
             last_dir: settings.last_dir.clone(),
             first_run_done: settings.first_run_done,
+            locale: settings.locale,
             autosave: Autosave::default(),
             first_run: None,
             show_settings: false,
@@ -843,6 +846,7 @@ impl CanteraApp {
             grid: self.project.grid.clone(),
             first_run_done: self.first_run_done,
             python: self.python.clone(),
+            locale: self.locale,
         }
     }
 
@@ -925,10 +929,18 @@ impl CanteraApp {
         let mut open = true;
         let mut textures_changed = false;
         let mut generate = false;
-        egui::Window::new("Settings")
+        let s = self.locale.strings();
+        egui::Window::new(s.settings.trim_end_matches('…'))
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(s.language);
+                    for loc in Locale::ALL {
+                        ui.selectable_value(&mut self.locale, loc, loc.label());
+                    }
+                });
+                ui.separator();
                 ui.heading("Textures");
                 ui.weak("Read from your own Minecraft client jars; nothing is bundled.");
                 let mut remove = None;
@@ -1271,59 +1283,72 @@ impl CanteraApp {
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let s = self.locale.strings();
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("Open… (Ctrl+O)").clicked() {
+            ui.menu_button(s.menu_file, |ui| {
+                if ui.button(s.open).clicked() {
                     self.pick_model();
                 }
                 let can_save = self.project.world.is_some() && !self.saving;
                 if ui
-                    .add_enabled(can_save, egui::Button::new("Save project (Ctrl+S)"))
+                    .add_enabled(can_save, egui::Button::new(s.save_project))
                     .clicked()
                 {
                     self.save_project(false);
                 }
                 if ui
-                    .add_enabled(can_save, egui::Button::new("Save project as…"))
+                    .add_enabled(can_save, egui::Button::new(s.save_project_as))
                     .clicked()
                 {
                     self.save_project(true);
                 }
                 let can_export = self.project.world.is_some() && !self.exporting;
                 if ui
-                    .add_enabled(can_export, egui::Button::new("Export… (Ctrl+E)"))
+                    .add_enabled(can_export, egui::Button::new(s.export))
                     .clicked()
                 {
                     self.export_dialog();
                 }
+                if ui
+                    .add_enabled(can_export, egui::Button::new(s.export_world))
+                    .clicked()
+                {
+                    self.export_world_dialog();
+                }
+                if ui
+                    .add_enabled(can_export, egui::Button::new(s.export_parts))
+                    .clicked()
+                {
+                    self.export_parts_dialog();
+                }
                 ui.separator();
-                if ui.button("Settings…").clicked() {
+                if ui.button(s.settings).clicked() {
                     self.show_settings = true;
                 }
             });
-            ui.menu_button("Edit", |ui| {
+            ui.menu_button(s.menu_edit, |ui| {
                 if ui
                     .add_enabled(
                         !self.project.history.is_empty(),
-                        egui::Button::new("Undo (Ctrl+Z)"),
+                        egui::Button::new(s.undo),
                     )
                     .clicked()
                 {
                     self.undo();
                 }
-                if ui.button("Redo (Ctrl+Y)").clicked() {
+                if ui.button(s.redo).clicked() {
                     self.redo();
                 }
             });
-            ui.menu_button("View", |ui| {
-                if ui.button("Frame model (F)").clicked() {
+            ui.menu_button(s.menu_view, |ui| {
+                if ui.button(s.frame_model).clicked() {
                     self.frame();
                 }
                 ui.add_enabled(
                     self.project.original.is_some(),
-                    egui::Checkbox::new(&mut self.show_original, "Show original model"),
+                    egui::Checkbox::new(&mut self.show_original, s.show_original),
                 )
-                .on_disabled_hover_text("Schematics have no original model");
+                .on_disabled_hover_text(s.no_original_hint);
             });
         });
     }
@@ -1362,6 +1387,63 @@ impl CanteraApp {
         if let Some(path) = dialog.save_file() {
             self.remember_dir(&path);
             match self.project.export_job(path) {
+                Ok(job) => {
+                    self.export_gen = self.worker.submit(job);
+                    self.exporting = true;
+                    self.progress = None;
+                }
+                Err(e) => self.project.error = error_message(&e),
+            }
+        }
+    }
+
+    fn export_world_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            self.last_dir = Some(folder.clone());
+            let level_name = folder
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cantera")
+                .to_string();
+            let opts = cantera_world::WorldOptions {
+                level_name,
+                ..Default::default()
+            };
+            match self.project.export_world_job(folder, opts) {
+                Ok(job) => {
+                    self.export_gen = self.worker.submit(job);
+                    self.exporting = true;
+                    self.progress = None;
+                }
+                Err(e) => self.project.error = error_message(&e),
+            }
+        }
+    }
+
+    fn export_parts_dialog(&mut self) {
+        let stem = self
+            .project
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "cantera".into());
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            self.last_dir = Some(folder.clone());
+            match self.project.export_parts_job(
+                folder,
+                stem,
+                cantera_world::UVec3::new(256, 384, 256),
+            ) {
                 Ok(job) => {
                     self.export_gen = self.worker.submit(job);
                     self.exporting = true;
@@ -2304,15 +2386,16 @@ impl CanteraApp {
         if !self.asking_to_quit {
             return;
         }
+        let s = self.locale.strings();
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("confirm-quit")).show(ctx, |ui| {
-            ui.heading("Quit cantera?");
-            ui.label("You have edits that were not exported. Quit anyway?");
+            ui.heading(s.quit_title);
+            ui.label(s.quit_prompt);
             ui.horizontal(|ui| {
-                if ui.button("Quit").clicked() {
+                if ui.button(s.quit).clicked() {
                     choice = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(s.cancel).clicked() {
                     choice = Some(false);
                 }
             });

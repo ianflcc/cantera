@@ -14,7 +14,7 @@ use cantera_core::version::{find, latest};
 use cantera_core::{CanteraError as CoreError, CollectReport};
 use cantera_world::{
     BlockId, CheckOptions, CheckReport, Cuboid, Cylinder, DVec3, EditsFile, Ellipsoid, IBox, IVec3,
-    Shape, World,
+    Shape, UVec3, World, WorldOptions,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -27,6 +27,12 @@ const MAX_SECTIONS: u64 = 4_000_000;
 
 /// Environment variables set by `cantera run`.
 const ENV_OUTPUT: &str = "CANTERA_OUTPUT";
+const ENV_OUTPUT_FORMAT: &str = "CANTERA_OUTPUT_FORMAT";
+const ENV_SPLIT_SIZE: &str = "CANTERA_SPLIT_SIZE";
+const ENV_Y_OFFSET: &str = "CANTERA_Y_OFFSET";
+const ENV_BIOME: &str = "CANTERA_BIOME";
+const ENV_NO_BACKUP: &str = "CANTERA_NO_BACKUP";
+const ENV_LEVEL_NAME: &str = "CANTERA_LEVEL_NAME";
 const ENV_VERSION: &str = "CANTERA_MC_VERSION";
 /// Set to `1` by the GUI worker: a `save()` without a path shows the world.
 const ENV_GUI: &str = "CANTERA_GUI";
@@ -1019,6 +1025,7 @@ impl PyWorld {
         let this = slf.borrow();
         let inner = &this.inner;
         let gui = path.is_none() && std::env::var_os(ENV_GUI).is_some_and(|v| v == "1");
+        let implicit_env = path.is_none() && !gui;
         let path = match path {
             Some(p) => p,
             None if gui => PathBuf::new(),
@@ -1057,6 +1064,105 @@ impl PyWorld {
                 version: mc.name,
             });
         }
+        if implicit_env {
+            let fmt = std::env::var(ENV_OUTPUT_FORMAT).unwrap_or_default();
+            if fmt == "world" {
+                let mut opts = WorldOptions::default();
+                if let Ok(v) = std::env::var(ENV_Y_OFFSET) {
+                    if let Ok(y) = v.parse::<i32>() {
+                        opts.y_offset = y;
+                    }
+                }
+                if let Ok(b) = std::env::var(ENV_BIOME) {
+                    if !b.is_empty() {
+                        opts.biome = b;
+                    }
+                }
+                if std::env::var_os(ENV_NO_BACKUP).is_some_and(|v| v == "1") {
+                    opts.backup = false;
+                }
+                if let Ok(n) = std::env::var(ENV_LEVEL_NAME) {
+                    if !n.is_empty() {
+                        opts.level_name = n;
+                    }
+                } else if let Some(n) = path.file_name().and_then(|s| s.to_str()) {
+                    opts.level_name = n.to_string();
+                }
+                let report = CollectReport::default();
+                let (summary, bounds, counts) = py
+                    .detach(|| -> cantera_core::Result<_> {
+                        let s = inner.save_world(&path, mc, &opts, &report)?;
+                        let b = inner.bounds().unwrap_or(IBox::new(IVec3::ZERO, IVec3::ZERO));
+                        let c: Vec<(String, u64)> = inner
+                            .counts()
+                            .into_iter()
+                            .map(|(blk, n)| (blk.name().to_string(), n))
+                            .collect();
+                        Ok((s, b, c))
+                    })
+                    .map_err(|e| from_core(&format!("{CALL}({})", path.display()), e))?;
+                let warnings: Vec<String> =
+                    report.warnings().iter().map(|w| w.to_string()).collect();
+                for w in &warnings {
+                    PyErr::warn(
+                        py,
+                        &py.get_type::<CanteraWarning>(),
+                        &std::ffi::CString::new(w.as_str()).unwrap_or_default(),
+                        1,
+                    )?;
+                }
+                return Ok(PySaveSummary {
+                    path: summary.folder.display().to_string(),
+                    region: PyBox(bounds),
+                    blocks: summary.blocks,
+                    counts,
+                    warnings,
+                    version: mc.name,
+                });
+            } else if fmt == "parts" {
+                let side: u32 = std::env::var(ENV_SPLIT_SIZE)
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(256);
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("cantera")
+                    .to_string();
+                let report = CollectReport::default();
+                let (summary, bounds, counts) = py
+                    .detach(|| -> cantera_core::Result<_> {
+                        let s = inner.save_parts(
+                            &path,
+                            &name,
+                            mc,
+                            UVec3::new(side, 384, side),
+                            region,
+                            &report,
+                        )?;
+                        let b = region
+                            .or_else(|| inner.bounds())
+                            .unwrap_or(IBox::new(IVec3::ZERO, IVec3::ZERO));
+                        let c: Vec<(String, u64)> = inner
+                            .counts()
+                            .into_iter()
+                            .map(|(blk, n)| (blk.name().to_string(), n))
+                            .collect();
+                        Ok((s, b, c))
+                    })
+                    .map_err(|e| from_core(&format!("{CALL}({})", path.display()), e))?;
+                let warnings: Vec<String> =
+                    report.warnings().iter().map(|w| w.to_string()).collect();
+                return Ok(PySaveSummary {
+                    path: summary.dir.display().to_string(),
+                    region: PyBox(bounds),
+                    blocks: summary.total_blocks,
+                    counts,
+                    warnings,
+                    version: mc.name,
+                });
+            }
+        }
         let report = CollectReport::default();
         let summary = py
             .detach(|| inner.save(&path, mc, region, &report))
@@ -1076,6 +1182,153 @@ impl PyWorld {
             blocks: summary.total_blocks,
             counts: summary.counts,
             warnings,
+            version: mc.name,
+        })
+    }
+
+    /// Writes the build directly into a Minecraft Java 1.18+ world folder
+    /// (`region/r.<x>.<z>.mca`). Creates `level.dat` if the folder is new,
+    /// and backs up modified region files by default when updating an existing
+    /// world.
+    #[pyo3(signature = (folder=None, *, version=None, y_offset=0, biome="minecraft:plains", backup=true, level_name=None))]
+    fn save_world(
+        &self,
+        py: Python<'_>,
+        folder: Option<PathBuf>,
+        version: Option<&str>,
+        y_offset: i32,
+        biome: &str,
+        backup: bool,
+        level_name: Option<String>,
+    ) -> PyResult<PyWorldSummary> {
+        const CALL: &str = "World.save_world";
+        let folder = match folder {
+            Some(p) => p,
+            None => std::env::var_os(ENV_OUTPUT)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "{CALL}(folder): no folder given; pass one, e.g. w.save_world(\"my_world\")"
+                    ))
+                })?,
+        };
+        let mc = match version {
+            Some(v) => version_named(v, "World.save_world(version)")?,
+            None => self.version,
+        };
+        let level_name = level_name.unwrap_or_else(|| {
+            folder
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cantera")
+                .to_string()
+        });
+        let opts = WorldOptions {
+            y_offset,
+            biome: biome.to_string(),
+            backup,
+            level_name,
+        };
+        let report = CollectReport::default();
+        let summary = py
+            .detach(|| self.inner.save_world(&folder, mc, &opts, &report))
+            .map_err(|e| from_core(&format!("{CALL}({})", folder.display()), e))?;
+        let warnings: Vec<String> = report.warnings().iter().map(|w| w.to_string()).collect();
+        for w in &warnings {
+            PyErr::warn(
+                py,
+                &py.get_type::<CanteraWarning>(),
+                &std::ffi::CString::new(w.as_str()).unwrap_or_default(),
+                1,
+            )?;
+        }
+        Ok(PyWorldSummary {
+            folder: summary.folder.display().to_string(),
+            regions: summary.regions,
+            chunks: summary.chunks,
+            blocks: summary.blocks,
+            created: summary.created,
+            backup: summary.backup.map(|p| p.display().to_string()),
+            warnings,
+            version: mc.name,
+        })
+    }
+
+    /// Splits the build into tiles of at most `max_size` blocks and writes
+    /// each non-empty tile as a `.litematic` file inside `folder`.
+    #[pyo3(signature = (folder, *, name=None, max_size=None, version=None, region=None))]
+    fn save_parts(
+        &self,
+        py: Python<'_>,
+        folder: PathBuf,
+        name: Option<String>,
+        max_size: Option<&Bound<'_, PyAny>>,
+        version: Option<&str>,
+        region: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyPartsSummary> {
+        const CALL: &str = "World.save_parts";
+        let mc = match version {
+            Some(v) => version_named(v, "World.save_parts(version)")?,
+            None => self.version,
+        };
+        let max_size = match max_size.filter(|m| !m.is_none()) {
+            None => UVec3::new(256, 384, 256),
+            Some(obj) => {
+                if let Ok(side) = obj.extract::<i64>() {
+                    if side <= 0 || side > u32::MAX as i64 {
+                        return Err(PyValueError::new_err(format!(
+                            "{CALL}(max_size): must be positive, got {side}"
+                        )));
+                    }
+                    UVec3::new(side as u32, 384, side as u32)
+                } else {
+                    let v = ivec3(obj, "max_size").map_err(|e| with_call(py, CALL, "max_size", e))?;
+                    if v.x <= 0 || v.y <= 0 || v.z <= 0 {
+                        return Err(PyValueError::new_err(format!(
+                            "{CALL}(max_size): every axis must be positive, got ({}, {}, {})",
+                            v.x, v.y, v.z
+                        )));
+                    }
+                    UVec3::new(v.x as u32, v.y as u32, v.z as u32)
+                }
+            }
+        };
+        let region = match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => None,
+        };
+        let name = name.unwrap_or_else(|| {
+            folder
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cantera")
+                .to_string()
+        });
+        let report = CollectReport::default();
+        let summary = py
+            .detach(|| {
+                self.inner
+                    .save_parts(&folder, &name, mc, max_size, region, &report)
+            })
+            .map_err(|e| from_core(&format!("{CALL}({})", folder.display()), e))?;
+        let parts: Vec<PyPartInfo> = summary
+            .parts
+            .iter()
+            .map(|p| PyPartInfo {
+                path: p.path.display().to_string(),
+                region: PyBox(p.region),
+                blocks: p.blocks,
+            })
+            .collect();
+        let files: Vec<String> = parts.iter().map(|p| p.path.clone()).collect();
+        Ok(PyPartsSummary {
+            folder: summary.dir.display().to_string(),
+            parts,
+            files,
+            blocks: summary.total_blocks,
             version: mc.name,
         })
     }
@@ -1149,6 +1402,89 @@ impl PySaveSummary {
             self.region.repr(),
             self.version,
             self.warnings.len()
+        )
+    }
+}
+
+/// What `World.save_world()` wrote.
+#[pyclass(frozen, name = "WorldSummary", module = "cantera", get_all)]
+pub struct PyWorldSummary {
+    /// Target world folder.
+    folder: String,
+    /// Number of `.mca` region files written.
+    regions: usize,
+    /// Number of chunks written.
+    chunks: usize,
+    /// Non-air blocks written inside Minecraft's build height (-64..=319).
+    blocks: u64,
+    /// `True` when `level.dat` was created (new world).
+    created: bool,
+    /// Folder containing backups of modified `.mca` files, if any.
+    backup: Option<String>,
+    /// Problems that did not stop the save (also issued as `CanteraWarning`).
+    warnings: Vec<String>,
+    /// Minecraft version the world was written for.
+    version: &'static str,
+}
+
+#[pymethods]
+impl PyWorldSummary {
+    fn __repr__(&self) -> String {
+        format!(
+            "WorldSummary(folder={:?}, regions={}, chunks={}, blocks={}, created={}, version='{}')",
+            self.folder, self.regions, self.chunks, self.blocks, self.created, self.version
+        )
+    }
+}
+
+/// One `.litematic` tile written by `World.save_parts()`.
+#[pyclass(frozen, name = "PartInfo", module = "cantera", get_all)]
+#[derive(Clone)]
+pub struct PyPartInfo {
+    /// File path of this part.
+    path: String,
+    /// World coordinates covered by this part.
+    region: PyBox,
+    /// Non-air blocks in this part.
+    blocks: u64,
+}
+
+#[pymethods]
+impl PyPartInfo {
+    fn __repr__(&self) -> String {
+        format!(
+            "PartInfo(path={:?}, region={}, blocks={})",
+            self.path,
+            self.region.repr(),
+            self.blocks
+        )
+    }
+}
+
+/// What `World.save_parts()` wrote.
+#[pyclass(frozen, name = "PartsSummary", module = "cantera", get_all)]
+pub struct PyPartsSummary {
+    /// Output folder.
+    folder: String,
+    /// Metadata for each non-empty `.litematic` part written.
+    parts: Vec<PyPartInfo>,
+    /// File paths of all parts written.
+    files: Vec<String>,
+    /// Total non-air blocks across all parts.
+    blocks: u64,
+    /// Minecraft version the files were written for.
+    version: &'static str,
+}
+
+#[pymethods]
+impl PyPartsSummary {
+    fn __repr__(&self) -> String {
+        format!(
+            "PartsSummary(folder={:?}, parts={}, blocks={}, version='{}')",
+            self.folder,
+            self.parts.len(),
+            self.blocks,
+            self.version
         )
     }
 }

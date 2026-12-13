@@ -2,6 +2,7 @@
 //! Modules other than `app` and `view::render` hold no egui/wgpu code.
 
 pub mod app;
+pub mod i18n;
 pub mod jobs;
 pub mod project_file;
 pub mod script;

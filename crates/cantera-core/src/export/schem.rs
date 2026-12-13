@@ -21,7 +21,7 @@ struct Schem<'a> {
     palette_max: i32,
     palette: BTreeMap<&'a str, i32>,
     block_data: ByteArray,
-    block_entities: Vec<i32>,
+    block_entities: &'a [fastnbt::Value],
 }
 
 /// LEB128-style varints, as used by `BlockData`.
@@ -40,6 +40,16 @@ pub(crate) fn encode_varints(values: &[u16]) -> Vec<u8> {
 
 /// Writes a gzipped Sponge Schematic v2 (`.schem`).
 pub fn write_schem(grid: &BlockGrid, data_version: i32, w: impl Write) -> Result<()> {
+    write_schem_with_entities(grid, data_version, &[], w)
+}
+
+/// Writes `grid` and `block_entities` as a gzipped Sponge Schematic v2.
+pub fn write_schem_with_entities(
+    grid: &BlockGrid,
+    data_version: i32,
+    block_entities: &[fastnbt::Value],
+    w: impl Write,
+) -> Result<()> {
     let size = grid.size;
     if let Some(axis) = [size.x, size.y, size.z].into_iter().find(|&a| a > MAX_AXIS) {
         return Err(CanteraError::TooLarge {
@@ -67,7 +77,7 @@ pub fn write_schem(grid: &BlockGrid, data_version: i32, w: impl Write) -> Result
                 .map(|b| b as i8)
                 .collect(),
         ),
-        block_entities: Vec::new(),
+        block_entities,
     };
     write_nbt_gz(&schem, "Schematic", w)
 }

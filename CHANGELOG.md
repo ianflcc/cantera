@@ -6,6 +6,23 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## Phase 8: direct Minecraft world export and split schematics (2026-12-12)
+
+- `cantera-world`: direct Anvil `.mca` region writer (Minecraft Java 1.18+)
+  in `anvil.rs` (`World::save_world`) with parallel encoding, `isLightOn = 0`
+  so Minecraft computes lighting on load, `MOTION_BLOCKING` / `WORLD_SURFACE`
+  heightmaps, arbitrary `y_offset`, untouched-chunk preservation, automatic
+  `region.backup-<timestamp>` backups, and playable `level.dat` generation for
+  new world folders; plus partitioned `.litematic` export (`World::save_parts`).
+- `cantera-py`: `World.save_world(...)` (`WorldSummary`), `World.save_parts(...)`
+  (`PartsSummary`, `PartInfo`), `.pyi` stubs, and `CANTERA_OUTPUT_FORMAT`
+  support in `World.save()` / `cantera._run`.
+- `cantera-cli`: `--world` (`--y-offset`, `--biome`, `--no-backup`,
+  `--level-name`) and `--split <SIZE>` flags on `cantera convert` and
+  `cantera run`.
+- `cantera-gui`: `Export to Minecraft world…` and `Export split .litematic…`
+  actions in the File menu backed by background export jobs.
+
 ## Phase 7: GUI scripts and live reload (2026-12-12)
 
 - `cantera-world`: `EditedWorld` + `WorldEditStack` (sparse hand-edit layer

@@ -12,11 +12,11 @@ use cantera_core::blockstate::{base_id, properties};
 use cantera_core::registry::BlockRegistry;
 use cantera_core::version::{find, litematic_version, McVersion};
 use cantera_core::{CanteraError, NoReport, OutputFormat, Report, Result, Stage, Warning};
-use glam::IVec3;
+use glam::{IVec3, UVec3};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Minecraft's build height; taller builds still save, with a warning.
@@ -29,6 +29,20 @@ pub struct SaveSummary {
     pub total_blocks: u64,
     /// Non-air blocks, most used first (ties by name).
     pub counts: Vec<(String, u64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartInfo {
+    pub path: PathBuf,
+    pub region: IBox,
+    pub blocks: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsSummary {
+    pub dir: PathBuf,
+    pub parts: Vec<PartInfo>,
+    pub total_blocks: u64,
 }
 
 /// What the first pass learns about a region.
@@ -485,6 +499,113 @@ impl World {
             counts,
         })
     }
+
+    /// Splits `region` (by default every block) into tiles of at most
+    /// `max_size` blocks along each axis and writes each non-empty tile as a
+    /// `.litematic` file inside `dir`.
+    pub fn save_parts(
+        &self,
+        dir: &Path,
+        name: &str,
+        mc: &McVersion,
+        max_size: UVec3,
+        region: Option<IBox>,
+        report: &dyn Report,
+    ) -> Result<PartsSummary> {
+        if max_size.x == 0 || max_size.y == 0 || max_size.z == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "max_size axes must be positive",
+            )
+            .into());
+        }
+        let region = match region {
+            Some(r) => r,
+            None => self.bounds().ok_or(CanteraError::EmptyWorld)?,
+        };
+        let size = region.size();
+        let nx = size.x.div_ceil(max_size.x);
+        let ny = size.y.div_ceil(max_size.y);
+        let nz = size.z.div_ceil(max_size.z);
+
+        let mut tiles: Vec<(u32, u32, u32, IBox)> = Vec::new();
+        for iy in 0..ny {
+            let y0 = region.min.y + (iy * max_size.y) as i32;
+            let y1 = (y0 + max_size.y as i32 - 1).min(region.max.y);
+            for iz in 0..nz {
+                let z0 = region.min.z + (iz * max_size.z) as i32;
+                let z1 = (z0 + max_size.z as i32 - 1).min(region.max.z);
+                for ix in 0..nx {
+                    let x0 = region.min.x + (ix * max_size.x) as i32;
+                    let x1 = (x0 + max_size.x as i32 - 1).min(region.max.x);
+                    tiles.push((
+                        ix,
+                        iy,
+                        iz,
+                        IBox::new(IVec3::new(x0, y0, z0), IVec3::new(x1, y1, z1)),
+                    ));
+                }
+            }
+        }
+
+        let clean_name = if name.is_empty() { "cantera" } else { name };
+        let total = tiles.len() as u64;
+        report.progress(Stage::Export, 0, total);
+        let mut dir_created = false;
+        let mut parts = Vec::new();
+        let mut total_blocks = 0u64;
+
+        for (idx, (ix, iy, iz, sub)) in tiles.into_iter().enumerate() {
+            if report.is_cancelled() {
+                return Err(CanteraError::Cancelled);
+            }
+            check_litematic(&sub)?;
+            let scan = scan(self, &sub)?;
+            let filled = scan.filled();
+            if filled == 0 {
+                report.progress(Stage::Export, (idx + 1) as u64, total);
+                continue;
+            }
+            if !dir_created {
+                std::fs::create_dir_all(dir)?;
+                dir_created = true;
+            }
+            let stem = if ny == 1 {
+                format!("{clean_name}_{ix}_{iz}")
+            } else {
+                format!("{clean_name}_{ix}_{iy}_{iz}")
+            };
+            let path = dir.join(format!("{stem}.litematic"));
+            let tmp = dir.join(format!("{stem}.litematic.tmp"));
+            let written = (|| -> Result<()> {
+                let mut file = BufWriter::new(std::fs::File::create(&tmp)?);
+                litematic_body(self, &sub, &scan, mc, &stem, &mut file, &NoReport)?;
+                file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+                std::fs::rename(&tmp, &path)?;
+                Ok(())
+            })();
+            if let Err(e) = written {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            total_blocks += filled;
+            parts.push(PartInfo {
+                path,
+                region: sub,
+                blocks: filled,
+            });
+            report.progress(Stage::Export, (idx + 1) as u64, total);
+        }
+
+        if parts.is_empty() {
+            return Err(CanteraError::EmptyWorld);
+        }
+        Ok(PartsSummary {
+            dir: dir.to_path_buf(),
+            parts,
+            total_blocks,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -910,5 +1031,44 @@ mod tests {
         assert!(!warnings.iter().any(
             |w| matches!(w, Warning::BlockNewerThanVersion { id, .. } if id == "minecraft:stone")
         ));
+    }
+
+    #[test]
+    fn save_parts_splits_and_skips_empty_tiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = World::new();
+        // Place blocks in corners (0, 0, 0) and (25, 0, 25); middle tiles are empty.
+        w.set(IVec3::new(0, 0, 0), block("stone"));
+        w.set(IVec3::new(1, 0, 0), block("stone"));
+        w.set(IVec3::new(25, 0, 25), block("oak_planks"));
+        let mc = find("1.21.4").unwrap();
+        let summary = w
+            .save_parts(
+                dir.path(),
+                "city",
+                mc,
+                UVec3::new(10, 384, 10),
+                None,
+                &NoReport,
+            )
+            .unwrap();
+        assert_eq!(summary.total_blocks, 3);
+        assert_eq!(summary.parts.len(), 2);
+        assert_eq!(
+            summary.parts[0].path.file_name().unwrap(),
+            "city_0_0.litematic"
+        );
+        assert_eq!(summary.parts[0].blocks, 2);
+        assert_eq!(
+            summary.parts[1].path.file_name().unwrap(),
+            "city_2_2.litematic"
+        );
+        assert_eq!(summary.parts[1].blocks, 1);
+
+        // Verify each file loads cleanly as a valid .litematic
+        let r0 = cantera_core::import::read_file(&summary.parts[0].path).unwrap();
+        assert_eq!(r0.grid.counts(), [("minecraft:stone".to_string(), 2)]);
+        let r1 = cantera_core::import::read_file(&summary.parts[1].path).unwrap();
+        assert_eq!(r1.grid.counts(), [("minecraft:oak_planks".to_string(), 1)]);
     }
 }

@@ -49,13 +49,26 @@ def main(argv):
         etype, evalue, tb = sys.exc_info()
         traceback.print_exception(etype, evalue, script_traceback(script, evalue, tb))
         return 1
-    if output and not (os.path.exists(output) and os.path.getmtime(output) >= started - 1):
-        print(
-            f"cantera run: the script finished but {output} was not written; "
-            "end it with w.save() (no arguments) or w.save(\"somefile.litematic\")",
-            file=sys.stderr,
-        )
-        return 3
+    if output:
+        written = False
+        if os.path.isfile(output) and os.path.getmtime(output) >= started - 1:
+            written = True
+        elif os.path.isdir(output):
+            # World folder (`region/*.mca`) or split `.litematic` folder.
+            for root, _dirs, files in os.walk(output):
+                if any(
+                    os.path.getmtime(os.path.join(root, f)) >= started - 1
+                    for f in files
+                ):
+                    written = True
+                    break
+        if not written:
+            print(
+                f"cantera run: the script finished but {output} was not written; "
+                "end it with w.save() (no arguments) or w.save(\"somefile.litematic\")",
+                file=sys.stderr,
+            )
+            return 3
     return 0
 
 

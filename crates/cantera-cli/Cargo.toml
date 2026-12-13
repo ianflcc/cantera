@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 cantera-core = { path = "../cantera-core" }
+cantera-world = { path = "../cantera-world" }
 clap = { version = "4", features = ["derive"] }
 indicatif = "0.17"
 anyhow = "1"

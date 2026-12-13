@@ -25,6 +25,8 @@ pub struct GridOptions<'a> {
     pub force_block: Option<&'a str>,
     /// Block for the inside in `Solid` mode.
     pub interior: Option<&'a str>,
+    /// Apply 3D ordered dithering in OKLab space when matching colors.
+    pub dither: bool,
 }
 
 /// Dense block grid; `palette[0]` is air.
@@ -156,7 +158,14 @@ pub fn build_grid(
     for (done, (cell, color)) in surface.iter().enumerate() {
         let block = match (&force, matcher.as_mut()) {
             (Some(id), _) => names.get(id),
-            (None, Some(m)) => names.get(&palette.blocks[m.nearest(color.mean())].id),
+            (None, Some(m)) => {
+                let idx = if opts.dither {
+                    m.nearest_dithered(color.mean(), *cell)
+                } else {
+                    m.nearest(color.mean())
+                };
+                names.get(&palette.blocks[idx].id)
+            }
             (None, None) => unreachable!("matcher exists whenever no block is forced"),
         };
         let at = grid.index(*cell);
@@ -244,6 +253,7 @@ mod tests {
             fill,
             force_block: force,
             interior,
+            dither: false,
         }
     }
 

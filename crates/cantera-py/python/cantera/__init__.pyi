@@ -312,6 +312,50 @@ class SaveSummary:
     version: str
     """Minecraft version the file was written for."""
 
+class WorldSummary:
+    """What ``World.save_world()`` wrote."""
+
+    folder: str
+    """Target world folder."""
+    regions: int
+    """Number of ``.mca`` region files written."""
+    chunks: int
+    """Number of chunks written."""
+    blocks: int
+    """Non-air blocks written inside Minecraft's build height (-64..=319)."""
+    created: bool
+    """``True`` when ``level.dat`` was created (new world)."""
+    backup: Optional[str]
+    """Folder containing backups of modified ``.mca`` files, if any."""
+    warnings: List[str]
+    """Problems that did not stop the save (also issued as ``CanteraWarning``)."""
+    version: str
+    """Minecraft version the world was written for."""
+
+class PartInfo:
+    """One ``.litematic`` tile written by ``World.save_parts()``."""
+
+    path: str
+    """File path of this part."""
+    region: Box
+    """World coordinates covered by this part."""
+    blocks: int
+    """Non-air blocks in this part."""
+
+class PartsSummary:
+    """What ``World.save_parts()`` wrote."""
+
+    folder: str
+    """Output folder."""
+    parts: List[PartInfo]
+    """Metadata for each non-empty ``.litematic`` part written."""
+    files: List[str]
+    """File paths of all parts written."""
+    blocks: int
+    """Total non-air blocks across all parts."""
+    version: str
+    """Minecraft version the files were written for."""
+
 class Image:
     """A rendered picture, made by ``World.render()``."""
 
@@ -627,6 +671,38 @@ class World:
         ``"<gui>"``).
 
         Raises ``EmptyWorldError`` when there is nothing to save.
+        """
+    def save_world(
+        self,
+        folder: Union[str, PathLike[str], None] = None,
+        *,
+        version: Optional[str] = None,
+        y_offset: int = 0,
+        biome: str = "minecraft:plains",
+        backup: bool = True,
+        level_name: Optional[str] = None,
+    ) -> WorldSummary:
+        """Writes the build directly into a Minecraft Java 1.18+ world folder
+        (``region/r.<x>.<z>.mca``).
+
+        Creates ``level.dat`` if the folder is not a world yet, leaving lighting
+        to be computed by Minecraft on load (``isLightOn = 0``). When writing into
+        an existing world, untouched chunks inside modified region files are
+        preserved and modified ``.mca`` files are backed up to
+        ``region.backup-<timestamp>`` unless ``backup=False``.
+        """
+    def save_parts(
+        self,
+        folder: Union[str, PathLike[str]],
+        *,
+        name: Optional[str] = None,
+        max_size: Union[int, Coord, None] = None,
+        version: Optional[str] = None,
+        region: Optional[RegionLike] = None,
+    ) -> PartsSummary:
+        """Splits the build into tiles of at most ``max_size`` blocks (default
+        ``(256, 384, 256)``; an int ``n`` means ``(n, 384, n)``) and writes each
+        non-empty tile as a ``.litematic`` file inside ``folder``.
         """
     def render(
         self,

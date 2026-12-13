@@ -49,6 +49,9 @@ pub struct GridParams {
     pub mc_version: Option<String>,
     /// Alternative color table; `None` uses the bundled one.
     pub colors: Option<PathBuf>,
+    /// Apply 3D ordered dithering in OKLab space when matching colors.
+    #[serde(default)]
+    pub dither: bool,
 }
 
 impl Default for GridParams {
@@ -61,6 +64,7 @@ impl Default for GridParams {
             block: None,
             mc_version: None,
             colors: None,
+            dither: false,
         }
     }
 }
@@ -73,6 +77,7 @@ pub struct Resolved {
     pub fill: FillMode,
     pub force: Option<String>,
     pub interior: Option<String>,
+    pub dither: bool,
 }
 
 impl GridParams {
@@ -103,6 +108,7 @@ impl GridParams {
             fill: self.fill,
             force: self.block.clone(),
             interior: self.interior.clone(),
+            dither: self.dither,
         })
     }
 }
@@ -129,6 +135,7 @@ pub fn match_grid(s: &Sampled, r: &Resolved, report: &dyn Report) -> Result<Bloc
             fill: r.fill,
             force_block: r.force.as_deref(),
             interior: r.interior.as_deref(),
+            dither: r.dither,
         },
         report,
     )

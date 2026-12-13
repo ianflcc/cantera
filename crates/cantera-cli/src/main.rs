@@ -4,9 +4,10 @@ mod summary;
 
 use anyhow::{bail, Context, Result};
 use cantera_core::{
-    build_palette, version, BlockTable, ConvertOptions, FillMode, PaletteSource, SizeSpec, Up,
-    PRESETS,
+    build_palette, match_grid, version, BlockTable, ConvertOptions, FillMode, GridParams,
+    ModelParams, PaletteSource, Pipeline, SizeSpec, Up, PRESETS,
 };
+use cantera_world::{IVec3, UVec3, World, WorldOptions};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use report::CliReport;
 use std::path::{Path, PathBuf};
@@ -115,9 +116,27 @@ enum FillArg {
 struct ConvertArgs {
     /// Model to convert (.glb, .gltf, .obj, .stl)
     input: PathBuf,
-    /// Output file; the extension picks the format (.schem or .litematic)
+    /// Output file (.schem or .litematic), or folder when using --world / --split
     #[arg(short, long)]
     output: PathBuf,
+    /// Write directly into a Minecraft Java 1.18+ world folder instead of a schematic
+    #[arg(long, conflicts_with = "split")]
+    world: bool,
+    /// Vertical offset (blocks) when exporting with --world [default: 0]
+    #[arg(long = "y-offset", default_value_t = 0, allow_hyphen_values = true)]
+    y_offset: i32,
+    /// Biome ID for chunks written with --world [default: minecraft:plains]
+    #[arg(long, default_value = "minecraft:plains")]
+    biome: String,
+    /// Do not back up modified .mca region files when exporting with --world
+    #[arg(long = "no-backup")]
+    no_backup: bool,
+    /// Level name in level.dat when --world creates a new world
+    #[arg(long = "level-name")]
+    level_name: Option<String>,
+    /// Split into multiple .litematic files of at most N×384×N blocks inside --output
+    #[arg(long, value_name = "SIZE")]
+    split: Option<u32>,
     /// Length of the longest side, in blocks [default: 64]
     #[arg(long)]
     size: Option<u32>,
@@ -148,6 +167,9 @@ struct ConvertArgs {
     /// Color table to use instead of the bundled one
     #[arg(long)]
     colors: Option<PathBuf>,
+    /// Apply 3D ordered dithering in OKLab space to smooth color gradients
+    #[arg(long)]
+    dither: bool,
     /// Overwrite the output file if it exists
     #[arg(long)]
     force: bool,
@@ -167,35 +189,121 @@ fn palette_source(arg: &str) -> Result<PaletteSource> {
 }
 
 fn convert(args: ConvertArgs) -> Result<()> {
-    if args.output.exists() && !args.force {
-        bail!(
-            "{} already exists (use --force to overwrite it)",
-            args.output.display()
-        );
-    }
     let size = match (args.size, args.height, args.scale) {
         (Some(n), _, _) => SizeSpec::Size(n),
         (_, Some(n), _) => SizeSpec::Height(n),
         (_, _, Some(s)) => SizeSpec::Scale(s),
         _ => SizeSpec::Size(64),
     };
+    let up = args.up.map(|u| match u {
+        UpArg::Y => Up::Y,
+        UpArg::Z => Up::Z,
+    });
+    let fill = match args.fill {
+        FillArg::Hollow => FillMode::Hollow,
+        FillArg::Solid => FillMode::Solid,
+    };
+    let palette = palette_source(&args.palette)?;
+
+    if args.world || args.split.is_some() {
+        if args.output.is_file() {
+            bail!(
+                "{} is a file; --world and --split expect a folder path",
+                args.output.display()
+            );
+        }
+        let params = GridParams {
+            fill,
+            interior: args.interior,
+            palette,
+            exclude: Default::default(),
+            block: args.block,
+            mc_version: args.mc_version,
+            colors: args.colors,
+            dither: args.dither,
+        };
+        let report = CliReport::new();
+        let resolved = params.resolve(&report)?;
+        let mut pipeline = Pipeline::open(&args.input, &report)
+            .with_context(|| format!("could not convert {}", args.input.display()))?;
+        let sampled = pipeline.sample(&ModelParams { size, up }, &report)?;
+        drop(pipeline);
+        let grid = match_grid(&sampled, &resolved, &report)?;
+        let world = World::from_grid(&grid, IVec3::ZERO);
+
+        if args.world {
+            let level_name = args.level_name.unwrap_or_else(|| {
+                args.output
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("cantera")
+                    .to_string()
+            });
+            let opts = WorldOptions {
+                y_offset: args.y_offset,
+                biome: args.biome,
+                backup: !args.no_backup,
+                level_name,
+            };
+            let res = world.save_world(&args.output, resolved.mc, &opts, &report);
+            report.finish();
+            let summary = res?;
+            let status = if summary.created { "new world" } else { "updated" };
+            println!(
+                "✔ {} ({status}) — {} regions, {} chunks, {} blocks",
+                summary.folder.display(),
+                summary.regions,
+                summary.chunks,
+                cantera_core::format_count(summary.blocks),
+            );
+            if let Some(backup) = summary.backup {
+                println!("  backup: {}", backup.display());
+            }
+        } else if let Some(side) = args.split {
+            let stem = args
+                .input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("cantera");
+            let res = world.save_parts(
+                &args.output,
+                stem,
+                resolved.mc,
+                UVec3::new(side, 384, side),
+                None,
+                &report,
+            );
+            report.finish();
+            let summary = res?;
+            println!(
+                "✔ {} — {} .litematic parts, {} blocks",
+                summary.dir.display(),
+                summary.parts.len(),
+                cantera_core::format_count(summary.total_blocks),
+            );
+        }
+        return Ok(());
+    }
+
+    if args.output.exists() && !args.force {
+        bail!(
+            "{} already exists (use --force to overwrite it)",
+            args.output.display()
+        );
+    }
     let options = ConvertOptions {
         input: args.input.clone(),
         output: args.output.clone(),
         size,
-        up: args.up.map(|u| match u {
-            UpArg::Y => Up::Y,
-            UpArg::Z => Up::Z,
-        }),
-        fill: match args.fill {
-            FillArg::Hollow => FillMode::Hollow,
-            FillArg::Solid => FillMode::Solid,
-        },
+        up,
+        fill,
         interior: args.interior,
-        palette: palette_source(&args.palette)?,
+        palette,
         block: args.block,
         mc_version: args.mc_version,
         colors: args.colors,
+        dither: args.dither,
     };
     let report = CliReport::new();
     let result = cantera_core::convert(&options, &report);

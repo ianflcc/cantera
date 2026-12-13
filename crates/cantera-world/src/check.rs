@@ -26,6 +26,8 @@ pub enum IssueKind {
     BrokenPlant,
     /// Water or lava with air under it or beside it.
     LooseFluid,
+    /// Gravity-affected block (sand, gravel, concrete powder, anvil, scaffolding) with nothing to hold it.
+    FallingBlock,
     /// A group of blocks that does not touch the ground layer.
     Floating,
     /// A block that does not exist in the target Minecraft version.
@@ -40,6 +42,7 @@ impl IssueKind {
             IssueKind::BrokenBed => "broken_bed",
             IssueKind::BrokenPlant => "broken_plant",
             IssueKind::LooseFluid => "loose_fluid",
+            IssueKind::FallingBlock => "falling_block",
             IssueKind::Floating => "floating",
             IssueKind::TooNew => "too_new",
         }
@@ -98,6 +101,10 @@ enum Rule {
         upper: bool,
     },
     Fluid,
+    /// Gravity-affected block (sand, gravel, concrete powder, anvil, dragon egg).
+    Falling,
+    /// Scaffolding: needs solid support below or adjacent scaffolding.
+    Scaffolding,
 }
 
 fn dir(name: &str) -> Option<IVec3> {
@@ -194,6 +201,24 @@ fn rule_of(full: &str) -> Option<Rule> {
         } else {
             Rule::Floor
         });
+    }
+    if matches!(
+        base,
+        "sand"
+            | "red_sand"
+            | "gravel"
+            | "suspicious_sand"
+            | "suspicious_gravel"
+            | "anvil"
+            | "chipped_anvil"
+            | "damaged_anvil"
+            | "dragon_egg"
+    ) || base.ends_with("_concrete_powder")
+    {
+        return Some(Rule::Falling);
+    }
+    if base == "scaffolding" {
+        return Some(Rule::Scaffolding);
     }
     let floor = matches!(
         base,
@@ -343,6 +368,28 @@ impl Ctx<'_> {
                         format!("can flow out: there is air at ({}, {}, {})", n.x, n.y, n.z),
                     )
                 })
+            }
+            Rule::Falling if !self.holds(below) => issue(
+                IssueKind::FallingBlock,
+                "will fall: nothing solid under it".into(),
+            ),
+            Rule::Scaffolding if !self.holds(below) => {
+                let bridged = [
+                    p + IVec3::X,
+                    p - IVec3::X,
+                    p + IVec3::Z,
+                    p - IVec3::Z,
+                ]
+                .into_iter()
+                .any(|n| base_id(&self.name(n)) == "minecraft:scaffolding");
+                if bridged {
+                    None
+                } else {
+                    issue(
+                        IssueKind::FallingBlock,
+                        "will fall: nothing solid under it or adjacent scaffolding".into(),
+                    )
+                }
             }
             _ => None,
         }
