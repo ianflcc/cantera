@@ -30,6 +30,8 @@ pub const VERSIONS: &[McVersion] = &[
     v("1.21.6", 4435),
     v("1.21.7", 4438),
     v("1.21.8", 4440),
+    v("1.21.9", 4554),
+    v("1.21.10", 4556),
     v("1.21.11", 4671),
     v("26.2", 4903),
 ];
@@ -100,7 +102,13 @@ mod tests {
     /// `world_version` read from the real client jars (version.json).
     #[test]
     fn data_versions_match_real_jars() {
-        for (name, world_version) in [("1.20", 3463), ("1.21.11", 4671), ("26.2", 4903)] {
+        for (name, world_version) in [
+            ("1.20", 3463),
+            ("1.21.9", 4554),
+            ("1.21.10", 4556),
+            ("1.21.11", 4671),
+            ("26.2", 4903),
+        ] {
             assert_eq!(find(name).unwrap().data_version, world_version, "{name}");
         }
     }

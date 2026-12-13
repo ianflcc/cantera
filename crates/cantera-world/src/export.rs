@@ -1026,7 +1026,7 @@ mod tests {
         assert!(warnings.contains(&Warning::ExceedsWorldHeight { height: 400 }));
         assert!(warnings.contains(&Warning::BlockNewerThanVersion {
             id: "minecraft:pale_oak_planks".into(),
-            added: "1.21.11".into()
+            added: "1.21.2".into()
         }));
         assert!(!warnings.iter().any(
             |w| matches!(w, Warning::BlockNewerThanVersion { id, .. } if id == "minecraft:stone")
