@@ -76,7 +76,13 @@ cantera never overwrites an existing output file unless you pass `--force`.
 
 | Option | What it does | Default |
 |---|---|---|
-| `-o <file>` | Output file; `.schem` or `.litematic` picks the format | required |
+| `-o <file-or-folder>` | Output file (`.schem` or `.litematic`), or export folder for `--world` / `--split` | required |
+| `--world` | Write directly into a Minecraft Java 1.18+ world folder | off |
+| `--y-offset N` | Vertical offset for `--world` | `0` |
+| `--biome <id>` | Biome ID for chunks written with `--world` | `minecraft:plains` |
+| `--no-backup` | Do not back up modified region files for `--world` | off |
+| `--level-name <name>` | Level name when `--world` creates a world | output folder name |
+| `--split N` | Split the build into `.litematic` parts at most N×384×N blocks | |
 | `--size N` | Length of the longest side, in blocks | `--size 64` |
 | `--height N` | Height of the model, in blocks | |
 | `--scale F` | Blocks per model unit | |
@@ -87,9 +93,12 @@ cantera never overwrites an existing output file unless you pass `--force`.
 | `--block <id>` | Use one single block everywhere, ignoring color | |
 | `--mc-version 1.21.4` | Target Minecraft version | newest known |
 | `--colors <file.json>` | Use another color table | the bundled one |
+| `--dither` | Apply 3D ordered dithering in OKLab space | off |
 | `--force` | Overwrite the output file if it exists | off |
 
 `--size`, `--height` and `--scale` are mutually exclusive.
+`--world` and `--split` require an output folder; they cannot use an existing
+file as `-o`.
 
 `--fill solid` needs a closed model. If the mesh has holes, cantera warns and
 exports the shell only. `--interior` has no effect without `--fill solid`.
@@ -196,7 +205,6 @@ kept; glass, leaves, stairs, gravity blocks and similar are left out.
 - Java Edition 1.20 and newer only. Converting a model places blocks with
   their default state; stairs, slabs and rotated blocks only come from opening
   a schematic. Chests' contents and other block entities are not kept.
-- No dithering.
 - Very large builds are refused above 2^28 blocks; lower `--size`. Models taller
   than 384 blocks convert with a warning.
 
