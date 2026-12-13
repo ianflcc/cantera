@@ -1,16 +1,30 @@
+<div align="center">
+
 # cantera
 
-Turn any 3D model you downloaded (Sketchfab, Thingiverse, …) into a Minecraft
-Java build you can paste with WorldEdit or build with Litematica.
+**Turn 3D models or Python scripts into Minecraft Java builds.**
+
+[![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue)](#license)
+[![Minecraft](https://img.shields.io/badge/Minecraft%20Java-1.20%2B-green)](#limitations)
+
+Convert **glTF/GLB**, **OBJ** (with `.mtl` & textures), and **STL** meshes — or build huge procedural structures from **Python / AI agents** — and export to **`.schem`** (WorldEdit), **`.litematic`** (Litematica), or **Anvil** worlds.
+
+</div>
+
+---
+
+## What is cantera?
+
+`cantera` gives you three ways to create Minecraft Java (1.20+) builds:
+
+1. **CLI (`cantera`)** — Fast command-line converter from 3D models to `.schem` / `.litematic`.
+2. **Desktop 3D App (`cantera-gui`)** — Interactive 3D preview & voxel editor with live palette/size controls, brush/mirror/selection tools, and real Minecraft texture rendering from your local client jar.
+3. **Python & AI-Agent SDK (`cantera-py`)** — High-performance Rust-backed Python API (`import cantera`) for generating massive worlds, terrain, templates, and letting AI agents **build → render → check → fix** structures autonomously via `cantera.guide()`, an MCP server (`python -m cantera.mcp`), and the `cantera-build` skill.
 
 ```sh
 cantera convert house.glb -o house.litematic --height 120
 ```
-
-cantera reads **glTF/GLB**, **OBJ** (with `.mtl` and textures) and **STL**, scales
-the model to the size you ask for, picks the Minecraft block whose color is
-closest to each part of the surface, and writes a **`.schem`** (Sponge v2) or
-**`.litematic`** file for Minecraft Java 1.20 and newer.
 
 ## Install
 
