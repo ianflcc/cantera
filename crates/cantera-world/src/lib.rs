@@ -19,6 +19,7 @@
 //! explains the design.
 
 mod anvil;
+mod arch;
 mod block;
 mod check;
 mod connect;
@@ -42,6 +43,7 @@ mod terrain;
 mod world;
 
 pub use anvil::{WorldOptions, WorldSummary, MAX_Y, MIN_Y};
+pub use arch::RoofKind;
 pub use block::BlockId;
 pub use cantera_core::edit::EditKind;
 pub use cantera_core::{CanteraError, Result};
