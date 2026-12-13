@@ -7,8 +7,8 @@ use crate::errors::with_call;
 use crate::geom::to_box;
 use crate::pattern::to_pattern;
 use cantera_world::{
-    BlockId, Columns, Cuboid, IBox, IVec2, IVec3, Layer, NoiseKind, NoiseSpec, Pattern, World,
-    NO_HEIGHT,
+    BlockId, Columns, Cuboid, IBox, IVec2, IVec3, Layer, NoiseKind, NoiseSpec, Pattern, RoadRules,
+    WaterMode, World, NO_HEIGHT,
 };
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyImportError, PyValueError};
@@ -458,6 +458,7 @@ pub fn columns_of(obj: &Bound<'_, PyAny>, call: &str, arg: &str) -> PyResult<Vec
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn road(
     py: Python<'_>,
     world: &mut World,
@@ -466,6 +467,7 @@ pub fn road(
     block: &Bound<'_, PyAny>,
     y: Option<i64>,
     ignore: Option<&Bound<'_, PyAny>>,
+    smart: Option<SmartRoad<'_, '_>>,
 ) -> PyResult<()> {
     const CALL: &str = "World.road";
     let pts = columns_of(points, CALL, "points")?;
@@ -479,8 +481,60 @@ pub fn road(
     }
     let y = y.map(|y| corner(y, "y", CALL)).transpose()?;
     let ignore = ignore_list(ignore, CALL)?;
-    py.detach(|| world.road(&pts, width as i32, &pat, y, &ignore));
-    Ok(())
+    let Some(smart) = smart else {
+        py.detach(|| world.road(&pts, width as i32, &pat, y, &ignore));
+        return Ok(());
+    };
+    if y.is_some() {
+        return Err(bad(
+            CALL,
+            "y",
+            "a smart road (max_slope=) follows the ground; drop y= or max_slope=",
+        ));
+    }
+    if pts.len() < 2 {
+        return Err(bad(
+            CALL,
+            "points",
+            "a smart road needs at least 2 points (from, to, and any waypoints)",
+        ));
+    }
+    let slab = smart
+        .slab
+        .map(|s| to_pattern(s, "World.road(slab)"))
+        .transpose()?;
+    let rules = RoadRules {
+        max_slope: smart.max_slope,
+        water: if smart.bridge {
+            WaterMode::Bridge
+        } else {
+            WaterMode::Avoid
+        },
+        max_cut: i32::try_from(smart.max_cut).unwrap_or(i32::MAX),
+    };
+    py.detach(|| -> cantera_world::Result<()> {
+        for leg in pts.windows(2) {
+            world.road_smart(
+                leg[0],
+                leg[1],
+                width as i32,
+                &pat,
+                slab.as_ref(),
+                &rules,
+                &ignore,
+            )?;
+        }
+        Ok(())
+    })
+    .map_err(|e| crate::errors::from_core(CALL, e))
+}
+
+/// The extra arguments that turn `road` into an A* road.
+pub struct SmartRoad<'a, 'py> {
+    pub max_slope: f64,
+    pub bridge: bool,
+    pub slab: Option<&'a Bound<'py, PyAny>>,
+    pub max_cut: i64,
 }
 
 /// A grid of seeded 2D noise as a float32 `[x][z]` array.

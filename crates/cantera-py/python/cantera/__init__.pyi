@@ -628,10 +628,32 @@ class World:
 
         >>> w.paste_many(tree, w.scatter(12, seed=1), rotate="random")
         """
-    def road(self, points: Any, width: int = 3, block: PatternLike = "stone_bricks", y: Optional[int] = None, ignore: Optional[Iterable[BlockLike]] = None) -> None:
+    def road(
+        self,
+        points: Any,
+        width: int = 3,
+        block: PatternLike = "stone_bricks",
+        y: Optional[int] = None,
+        ignore: Optional[Iterable[BlockLike]] = None,
+        *,
+        max_slope: Optional[float] = None,
+        bridge: bool = False,
+        slab: Optional[PatternLike] = None,
+        max_cut: int = 2,
+    ) -> None:
         """Lays a road along ``points`` (``(x, z)`` pairs), ``width`` blocks
         wide. It follows the ground and replaces its top block, or is flat at
-        ``y``."""
+        ``y``.
+
+        With ``max_slope`` the road finds its own way between consecutive
+        points (A*): it rises at most ``max_slope`` blocks per block (``1``
+        allows one-block steps), puts ``slab`` before one-block rises, digs up
+        to ``max_cut`` blocks (0 to 8) into hills and, with ``bridge=True``,
+        decks over water. When no way exists under those rules it raises a
+        ``ValueError`` instead of drawing a straight line.
+
+        >>> w.road([(2, 10), (80, 40)], 3, "gravel", max_slope=1, slab="stone_slab", bridge=True)
+        """
     def paste_many(
         self,
         template: Union[Template, World],

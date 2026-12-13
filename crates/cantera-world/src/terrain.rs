@@ -63,14 +63,14 @@ impl Columns {
         self.len() == 0
     }
 
-    fn pos(&self, k: usize) -> (i32, i32) {
+    pub(crate) fn pos(&self, k: usize) -> (i32, i32) {
         (
             self.x0 + (k / self.nz) as i32,
             self.z0 + (k % self.nz) as i32,
         )
     }
 
-    fn index(&self, x: i32, z: i32) -> Option<usize> {
+    pub(crate) fn index(&self, x: i32, z: i32) -> Option<usize> {
         let (i, j) = (x.checked_sub(self.x0)?, z.checked_sub(self.z0)?);
         (i >= 0 && j >= 0 && (i as usize) < self.nx && (j as usize) < self.nz)
             .then(|| i as usize * self.nz + j as usize)

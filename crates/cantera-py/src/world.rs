@@ -858,7 +858,13 @@ impl PyWorld {
 
     /// Lays a road along `points` (`(x, z)` pairs), `width` blocks wide. It
     /// follows the ground and replaces its top block, or is flat at `y`.
-    #[pyo3(signature = (points, width=3, block=None, y=None, ignore=None))]
+    ///
+    /// With `max_slope` the road finds its own way (A*) between consecutive
+    /// points: it rises at most `max_slope` blocks per block, puts `slab`
+    /// before one-block rises, digs up to `max_cut` blocks into hills and,
+    /// with `bridge=True`, decks over water; without a way it raises an error.
+    #[pyo3(signature = (points, width=3, block=None, y=None, ignore=None, *, max_slope=None, bridge=false, slab=None, max_cut=2))]
+    #[allow(clippy::too_many_arguments)]
     fn road(
         &mut self,
         py: Python<'_>,
@@ -867,8 +873,23 @@ impl PyWorld {
         block: Option<&Bound<'_, PyAny>>,
         y: Option<i64>,
         ignore: Option<&Bound<'_, PyAny>>,
+        max_slope: Option<f64>,
+        bridge: bool,
+        slab: Option<&Bound<'_, PyAny>>,
+        max_cut: i64,
     ) -> PyResult<()> {
         let default = pyo3::types::PyString::new(py, "stone_bricks").into_any();
+        let smart = max_slope.map(|max_slope| terrain::SmartRoad {
+            max_slope,
+            bridge,
+            slab: slab.filter(|s| !s.is_none()),
+            max_cut,
+        });
+        if smart.is_none() && (bridge || slab.is_some_and(|s| !s.is_none())) {
+            return Err(PyValueError::new_err(
+                "World.road: bridge= and slab= need max_slope= (they belong to the smart road)",
+            ));
+        }
         terrain::road(
             py,
             &mut self.inner,
@@ -877,6 +898,7 @@ impl PyWorld {
             block.unwrap_or(&default),
             y,
             ignore,
+            smart,
         )
     }
 

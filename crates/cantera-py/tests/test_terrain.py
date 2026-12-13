@@ -420,3 +420,64 @@ def test_a_2000_by_2000_world_with_biomes_rivers_and_1000_trees():
     assert w.count("water") > 0 and w.count("oak_log") == 4 * 1000
     # No step of the script loops over blocks, and it all takes seconds.
     assert elapsed < 60, f"took {elapsed:.1f}s"
+
+
+def _field(w, f, nx=40, nz=20):
+    for x in range(nx):
+        for z in range(nz):
+            w.box((x, 0, z), (x, f(x, z), z), "dirt")
+            w.set((x, f(x, z), z), "grass_block")
+
+
+def test_road_respects_max_slope():
+
+    w = c.World()
+    # A 5 block wall across the field with a gap at z=15.
+    _field(w, lambda x, z: 8 if x == 20 and z != 15 else 3)
+    w.road([(2, 5), (35, 5)], 1, "gravel", max_slope=1)
+    assert w.get((20, 3, 15)).name == "minecraft:gravel"
+    assert w.get((20, 8, 5)).name == "minecraft:grass_block"
+    # Same input, same road.
+    w2 = c.World()
+    _field(w2, lambda x, z: 8 if x == 20 and z != 15 else 3)
+    w2.road([(2, 5), (35, 5)], 1, "gravel", max_slope=1)
+    assert w.fingerprint() == w2.fingerprint()
+
+
+def test_road_without_a_way_is_an_error_not_a_line():
+
+    w = c.World()
+    _field(w, lambda x, z: 12 if x >= 20 else 3)
+    before = w.fingerprint()
+    with pytest.raises(ValueError, match="no route"):
+        w.road([(2, 5), (35, 5)], 1, "gravel", max_slope=1)
+    assert w.fingerprint() == before
+    with pytest.raises(ValueError, match="outside the built area"):
+        w.road([(2, 5), (900, 5)], 1, "gravel", max_slope=1)
+    with pytest.raises(ValueError, match="at least 2 points"):
+        w.road([(2, 5)], 1, "gravel", max_slope=1)
+    with pytest.raises(ValueError, match="need max_slope"):
+        w.road([(2, 5), (9, 5)], 1, "gravel", bridge=True)
+
+
+def test_road_bridges_water_and_cuts_hills():
+    w = c.World()
+    _field(w, lambda x, z: 3)
+    w.box((15, 3, 0), (17, 3, 19), "water")
+    with pytest.raises(ValueError, match="bridge=True"):
+        w.road([(2, 5), (35, 5)], 1, "gravel", max_slope=1)
+    w.road([(2, 5), (35, 5)], 1, "gravel", max_slope=1, bridge=True)
+    assert w.get((16, 3, 5)).name == "minecraft:gravel"
+    h = c.World()
+    _field(h, lambda x, z: 6 if 18 <= x <= 22 else 3)
+    h.road([(2, 5), (35, 5)], 1, "gravel", max_slope=1, max_cut=2)
+    assert h.get((20, 4, 5)).name == "minecraft:gravel"
+    assert h.get((20, 6, 5)).name == "minecraft:air"
+
+
+def test_road_without_max_slope_is_unchanged():
+    w = c.World()
+    _field(w, lambda x, z: 3)
+    w.road([(2, 5), (30, 5)], 3, "gravel")
+    assert w.get((15, 3, 5)).name == "minecraft:gravel"
+    assert w.get((15, 3, 4)).name == "minecraft:gravel"

@@ -118,6 +118,10 @@ lots, streets = c.layout.lots((0, 0), (399, 399), lot=(24, 24), street=10)
 w.road([(0, 5), (300, 40)], width=3, block="gravel")
 ```
 
+- A road that must avoid steep ground: `w.road(points, 3, "gravel", max_slope=1, slab="stone_slab", max_cut=2, bridge=True)`
+  finds its own way (A*) between consecutive points, puts slabs before one-block rises,
+  digs into hills and decks over water; with no way it raises `ValueError` (never a
+  straight line). Without `max_slope` the old straight road is unchanged.
 - A biome map is a 2D array of block ids shaped like the heightmap:
   `top = np.where(h < 62, c.block_id("sand"), c.block_id("grass_block"))`.
 - `w.heightmap()`, `w.surface(x, z)`, `w.highest(x, z)`, `w.where(block)`,
