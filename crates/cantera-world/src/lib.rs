@@ -56,7 +56,7 @@ pub use inspect::{SliceAxis, MAX_SLICE_SIDE};
 pub use noise::{NoiseKind, NoiseSpec};
 pub use orient::Orient;
 pub use pattern::{mix, Pattern};
-pub use shape::{Axis, Coverage, Cuboid, Cylinder, Ellipsoid, Prism, Shape};
+pub use shape::{dome, Axis, Coverage, Cuboid, Cylinder, Ellipsoid, Prism, Shape, Torus};
 pub use template::{PasteMode, Template};
 pub use terrain::{poisson, skip_set, Columns, Layer, NO_HEIGHT};
 pub use world::{SectionKind, World};

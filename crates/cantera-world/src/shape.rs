@@ -227,3 +227,149 @@ impl Shape for Prism {
         inside
     }
 }
+
+/// A ring: the blocks within `minor` of the circle of radius `major`
+/// around `center`, lying in the plane perpendicular to `axis`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Torus {
+    pub center: IVec3,
+    pub major: f64,
+    pub minor: f64,
+    pub axis: Axis,
+}
+
+impl Shape for Torus {
+    fn bounds(&self) -> IBox {
+        let reach = (self.major + self.minor).max(0.0).floor() as i32;
+        let thick = self.minor.max(0.0).floor() as i32;
+        let along = self.axis.unit();
+        let spread = IVec3::splat(reach) * (IVec3::ONE - along) + along * thick;
+        IBox::new(self.center - spread, self.center + spread)
+    }
+
+    fn contains(&self, p: IVec3) -> bool {
+        let (along, across) = self.axis.split((p - self.center).as_dvec3());
+        let ring = across.length() - self.major;
+        ring * ring + along * along <= self.minor * self.minor + 1e-9
+    }
+}
+
+/// The upper half (`y >= center.y`) of a ball of `radius` around block
+/// `center`; `hollow` keeps a shell one block thick and leaves the inside
+/// empty, open at the bottom.
+pub fn dome(center: IVec3, radius: f64, hollow: bool) -> impl Shape {
+    Dome {
+        ball: Ellipsoid::sphere(center, radius),
+        floor: center.y,
+        radius,
+        hollow,
+    }
+}
+
+struct Dome {
+    ball: Ellipsoid,
+    floor: i32,
+    radius: f64,
+    hollow: bool,
+}
+
+impl Shape for Dome {
+    fn bounds(&self) -> IBox {
+        let b = self.ball.bounds();
+        IBox::new(
+            IVec3::new(b.min.x, self.floor, b.min.z),
+            b.max.max(IVec3::new(b.min.x, self.floor, b.min.z)),
+        )
+    }
+
+    fn contains(&self, p: IVec3) -> bool {
+        if p.y < self.floor || !self.ball.contains(p) {
+            return false;
+        }
+        if !self.hollow {
+            return true;
+        }
+        let inner = (self.radius - 1.0).max(0.0);
+        (center(p) - self.ball.center).length_squared() > inner * inner + 1e-9
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count(shape: &dyn Shape) -> usize {
+        let b = shape.bounds();
+        let mut n = 0;
+        for x in b.min.x..=b.max.x {
+            for y in b.min.y..=b.max.y {
+                for z in b.min.z..=b.max.z {
+                    n += shape.contains(IVec3::new(x, y, z)) as usize;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn torus_contains_ring_not_hole() {
+        let c = IVec3::new(10, 20, 30);
+        let t = Torus {
+            center: c,
+            major: 6.0,
+            minor: 2.0,
+            axis: Axis::Y,
+        };
+        assert!(t.contains(c + IVec3::new(6, 0, 0)));
+        assert!(t.contains(c + IVec3::new(0, 0, -6)));
+        assert!(t.contains(c + IVec3::new(6, 2, 0)));
+        assert!(!t.contains(c));
+        assert!(!t.contains(c + IVec3::new(6, 3, 0)));
+        assert!(!t.contains(c + IVec3::new(9, 0, 0)));
+        // Every block of the ring is inside the declared bounds.
+        let b = t.bounds();
+        assert!(b.contains(c + IVec3::new(8, 0, 0)) && b.contains(c + IVec3::new(0, 2, -8)));
+        assert!(count(&t) > 100);
+    }
+
+    #[test]
+    fn torus_axis_changes_orientation() {
+        let t = Torus {
+            center: IVec3::ZERO,
+            major: 5.0,
+            minor: 1.0,
+            axis: Axis::X,
+        };
+        assert!(t.contains(IVec3::new(0, 5, 0)));
+        assert!(!t.contains(IVec3::new(5, 0, 0)));
+    }
+
+    #[test]
+    fn dome_is_upper_half_only() {
+        let c = IVec3::new(0, 10, 0);
+        let d = dome(c, 8.0, false);
+        assert!(d.contains(c));
+        assert!(d.contains(c + IVec3::new(0, 7, 0)));
+        assert!(!d.contains(c + IVec3::new(0, -1, 0)));
+        assert!(d.bounds().min.y == 10);
+        // Half a ball, give or take the rounding of the cut.
+        let ball = count(&Ellipsoid::sphere(c, 8.0));
+        let half = count(&d);
+        assert!(
+            half * 2 >= ball && half * 2 <= ball + 2 * 17 * 17,
+            "{half} {ball}"
+        );
+    }
+
+    #[test]
+    fn hollow_dome_has_a_one_block_shell() {
+        let c = IVec3::new(0, 0, 0);
+        let d = dome(c, 8.0, true);
+        assert!(!d.contains(c));
+        assert!(!d.contains(c + IVec3::new(0, 5, 0)));
+        assert!(!d.contains(c + IVec3::new(0, 7, 0)));
+        assert!(d.contains(c + IVec3::new(0, 8, 0)));
+        assert!(!d.contains(c + IVec3::new(0, -1, 0)));
+        assert!(count(&d) < count(&dome(c, 8.0, false)) / 2);
+    }
+}
