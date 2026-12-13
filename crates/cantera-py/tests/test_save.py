@@ -140,8 +140,8 @@ def test_cantera_mc_version_env_sets_default_version(monkeypatch):
 
 def test_version_warnings_are_python_warnings_and_in_the_summary(tmp_path):
     w = c.World("1.20")
-    w.set((0, 0, 0), "pale_oak_planks")  # added in 1.21.11
-    with pytest.warns(c.CanteraWarning, match="pale_oak_planks.*1.21.11"):
+    w.set((0, 0, 0), "pale_oak_planks")  # added in 1.21.2
+    with pytest.warns(c.CanteraWarning, match="pale_oak_planks.*1.21.2"):
         s = w.save(tmp_path / "new.litematic")
     assert len(s.warnings) == 1 and "pale_oak_planks" in s.warnings[0]
     with warnings.catch_warnings():

@@ -197,13 +197,13 @@ impl World {
         pat: &Pattern,
     ) -> Result<()> {
         if a.y != b.y {
-            return Err(CanteraError::InvalidPattern(format!(
+            return Err(CanteraError::InvalidArgument(format!(
                 "arch: both pillars must be at the same height, got y={} and y={}",
                 a.y, b.y
             )));
         }
         if rise < 0 || thickness < 1 {
-            return Err(CanteraError::InvalidPattern(
+            return Err(CanteraError::InvalidArgument(
                 "arch: rise must be 0 or more and thickness 1 or more".into(),
             ));
         }

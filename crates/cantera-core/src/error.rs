@@ -31,6 +31,10 @@ pub enum CanteraError {
     TooManyBlockStates { count: usize },
     #[error("invalid pattern: {0}")]
     InvalidPattern(String),
+    /// A bad argument of a world operation (an arch between two heights, a
+    /// road with no route...): the message is already complete.
+    #[error("{0}")]
+    InvalidArgument(String),
     #[error("color table error: {0}")]
     ColorTable(String),
     #[error("cancelled")]

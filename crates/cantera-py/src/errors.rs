@@ -50,6 +50,7 @@ pub fn from_core(call: &str, e: CoreError) -> PyErr {
     match e {
         CoreError::InvalidBlock { .. } | CoreError::UnknownBlock(_) => BlockError::new_err(msg),
         CoreError::InvalidPattern(_) => PatternError::new_err(msg),
+        CoreError::InvalidArgument(_) => pyo3::exceptions::PyValueError::new_err(msg),
         CoreError::UnknownVersion { .. } => VersionError::new_err(msg),
         CoreError::EmptyWorld => EmptyWorldError::new_err(format!(
             "{msg} (the world is empty, or `region` holds only air); build something first or check region="

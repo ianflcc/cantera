@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
-NAMES = ["casa", "torre", "castillo", "pueblo", "ciudad"]
+NAMES = ["casa", "torre", "castillo", "pueblo", "ciudad", "mirador"]
 
 
 @pytest.fixture(scope="module", autouse=True)

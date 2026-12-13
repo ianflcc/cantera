@@ -339,6 +339,174 @@ impl PyWorld {
         Ok(())
     }
 
+    /// A half ball: the upper half (`y >= center.y`) of a ball of `radius`
+    /// blocks. `hollow=True` keeps a shell one block thick, open below.
+    #[pyo3(signature = (center, radius, pattern, hollow=false))]
+    fn dome(
+        &mut self,
+        py: Python<'_>,
+        center: &Bound<'_, PyAny>,
+        radius: f64,
+        pattern: &Bound<'_, PyAny>,
+        hollow: bool,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.dome";
+        let c = ivec3(center, "center").map_err(|e| with_call(py, CALL, "center", e))?;
+        extent(radius, "radius").map_err(|e| with_call(py, CALL, "radius", e))?;
+        let shape = cantera_world::dome(c, radius, hollow);
+        let pattern = to_pattern(pattern, "World.dome(pattern)")?;
+        too_big(&shape, CALL)?;
+        py.detach(|| self.inner.fill(&shape, &pattern));
+        Ok(())
+    }
+
+    /// A ring: the blocks within `minor` of the circle of radius `major`
+    /// around `center`, lying flat when `axis="y"` (the default).
+    #[pyo3(signature = (center, major, minor, pattern, axis="y"))]
+    fn torus(
+        &mut self,
+        py: Python<'_>,
+        center: &Bound<'_, PyAny>,
+        major: f64,
+        minor: f64,
+        pattern: &Bound<'_, PyAny>,
+        axis: &str,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.torus";
+        let c = ivec3(center, "center").map_err(|e| with_call(py, CALL, "center", e))?;
+        extent(major, "major").map_err(|e| with_call(py, CALL, "major", e))?;
+        extent(minor, "minor").map_err(|e| with_call(py, CALL, "minor", e))?;
+        let axis = parse_axis(axis).map_err(|e| with_call(py, CALL, "axis", e))?;
+        let shape = cantera_world::Torus {
+            center: c,
+            major,
+            minor,
+            axis,
+        };
+        let pattern = to_pattern(pattern, "World.torus(pattern)")?;
+        too_big(&shape, CALL)?;
+        py.detach(|| self.inner.fill(&shape, &pattern));
+        Ok(())
+    }
+
+    /// A roof over `footprint` (a box; its lowest `y` is the eave level) made
+    /// of oriented `stairs` and `slab`, rising one block per step. `kind` is
+    /// `"gable"` (ridge along the longer side), `"hip"` or `"cone"`. With
+    /// `full` (a block), gable ends are closed. Returns the box it occupies.
+    #[pyo3(signature = (footprint, kind="gable", *, stairs, slab, full=None))]
+    fn roof(
+        &mut self,
+        py: Python<'_>,
+        footprint: &Bound<'_, PyAny>,
+        kind: &str,
+        stairs: &str,
+        slab: &str,
+        full: Option<&str>,
+    ) -> PyResult<PyBox> {
+        const CALL: &str = "World.roof";
+        let region =
+            to_box(footprint, "footprint").map_err(|e| with_call(py, CALL, "footprint", e))?;
+        let kind = match kind {
+            "gable" => cantera_world::RoofKind::Gable,
+            "hip" => cantera_world::RoofKind::Hip,
+            "cone" => cantera_world::RoofKind::Cone,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "{CALL}: kind must be \"gable\", \"hip\" or \"cone\", got {other:?}"
+                )))
+            }
+        };
+        too_big(&Cuboid(region), CALL)?;
+        let inner = &mut self.inner;
+        let b = py
+            .detach(|| inner.roof(region, kind, stairs, slab, full))
+            .map_err(|e| from_core(CALL, e))?;
+        Ok(PyBox(b))
+    }
+
+    /// An arch between the pillar blocks `a` and `b` (same height): a half
+    /// ellipse `rise` blocks tall and `thickness` thick. `rise=0` is a flat
+    /// lintel.
+    fn arch(
+        &mut self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+        rise: i32,
+        thickness: i32,
+        pattern: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.arch";
+        let (a, b) = (
+            ivec3(a, "a").map_err(|e| with_call(py, CALL, "a", e))?,
+            ivec3(b, "b").map_err(|e| with_call(py, CALL, "b", e))?,
+        );
+        let span = (b - a).abs().max_element() as u64;
+        if span > 100_000 || rise > 100_000 || thickness > 100_000 {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}: the arch is too big (span {span}, rise {rise}, thickness {thickness}); the limit is 100000"
+            )));
+        }
+        let pattern = to_pattern(pattern, "World.arch(pattern)")?;
+        let inner = &mut self.inner;
+        py.detach(|| inner.arch(a, b, rise, thickness, &pattern))
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A tube of `radius` blocks along a curve through `points`. `curve` is
+    /// `"catmull_rom"` (through every point), `"bezier"` (3n+1 points) or
+    /// `"polyline"`; `spacing` is the arc length between samples.
+    #[pyo3(signature = (points, radius, pattern, curve="catmull_rom", spacing=1.0))]
+    fn sweep(
+        &mut self,
+        py: Python<'_>,
+        points: &Bound<'_, PyAny>,
+        radius: f64,
+        pattern: &Bound<'_, PyAny>,
+        curve: &str,
+        spacing: f64,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.sweep";
+        let mut pts = Vec::new();
+        for (i, item) in points
+            .try_iter()
+            .map_err(|_| {
+                PyTypeError::new_err(format!(
+                    "{CALL}: points must be a list of (x, y, z), got {}",
+                    describe(points)
+                ))
+            })?
+            .enumerate()
+        {
+            let item = item?;
+            pts.push(
+                crate::geom::dvec3(&item, &format!("points[{i}]"))
+                    .map_err(|e| with_call(py, CALL, "points", e))?,
+            );
+        }
+        let kind = match curve {
+            "catmull_rom" => cantera_world::CurveKind::CatmullRom,
+            "bezier" => cantera_world::CurveKind::Bezier,
+            "polyline" => cantera_world::CurveKind::Polyline,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                "{CALL}: curve must be \"catmull_rom\", \"bezier\" or \"polyline\", got {other:?}"
+            )))
+            }
+        };
+        let pattern = to_pattern(pattern, "World.sweep(pattern)")?;
+        let path = cantera_world::spline(&pts, kind, spacing).map_err(|e| from_core(CALL, e))?;
+        if path.len() > 5_000_000 {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}: the curve has {} samples; raise spacing (the limit is 5000000)",
+                path.len()
+            )));
+        }
+        let inner = &mut self.inner;
+        py.detach(|| inner.sweep(&path, radius, &pattern))
+            .map_err(|e| from_core(CALL, e))
+    }
+
     /// Inside `shape` (every block built so far when it is `None`), every
     /// `old` block becomes `new`, which can be a mix.
     #[pyo3(signature = (old, new, shape=None))]

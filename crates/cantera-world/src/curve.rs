@@ -22,7 +22,7 @@ pub enum CurveKind {
 const MAX_SWEEP_RADIUS: f64 = 32.0;
 
 fn fail(msg: impl Into<String>) -> CanteraError {
-    CanteraError::InvalidPattern(msg.into())
+    CanteraError::InvalidArgument(msg.into())
 }
 
 /// Dense samples of the curve, and which of them are control points.
@@ -66,7 +66,7 @@ fn dense(points: &[DVec3], kind: CurveKind) -> Result<Vec<(DVec3, bool)>> {
             }
         }
         CurveKind::Bezier => {
-            if n < 4 || (n - 1) % 3 != 0 {
+            if n < 4 || !(n - 1).is_multiple_of(3) {
                 return Err(fail(format!(
                     "a Bézier curve needs 3n+1 points (4, 7, 10...), got {n}"
                 )));

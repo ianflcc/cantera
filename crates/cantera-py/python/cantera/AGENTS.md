@@ -65,6 +65,17 @@ blocks changed (a second call returns 0). The result is the same before or after
 `"oak_stairs[facing=south]"`) and let `connect()` set the arms and corners; never loop
 over blocks to set them.
 
+## Roofs, arches, domes and curves
+
+`w.roof(footprint, "gable"|"hip"|"cone", stairs=..., slab=..., full=None)` covers a box
+with correctly oriented stairs and slabs (corners already joined; `full=` closes the
+gable ends). `w.arch(a, b, rise, thickness, pattern)` spans two pillars at the same
+height (`rise=0` is a lintel). `w.dome(center, radius, pattern, hollow=False)`,
+`w.torus(center, major, minor, pattern, axis="y")` and
+`w.sweep(points, radius, pattern, curve="catmull_rom")` (a tube along a curve: curved
+bridges, walls, roots) do the work in Rust; never loop over blocks to build them.
+See `examples/mirador.py`.
+
 ## Rules that make builds good the first time
 
 - **No loops over blocks.** One `box`, `sphere`, `cylinder`, `polygon`, `fill`,
@@ -154,7 +165,7 @@ Under the GUI a bare `w.save()` writes nothing: it shows `w` in the viewer.
 ## Examples to copy from
 
 `examples/casa.py` (house), `torre.py` (tower), `castillo.py` (castle),
-`pueblo.py` (village), `ciudad.py` (city). Each has `build()` returning a
+`pueblo.py` (village), `ciudad.py` (city), `mirador.py` (pavilion with roof, arch and dome). Each has `build()` returning a
 `World` and passes `check()`.
 
 ## When something goes wrong

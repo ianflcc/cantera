@@ -469,6 +469,36 @@ class World:
         included). See ``Polygon``."""
     def line(self, a: Coord, b: Coord, pattern: PatternLike) -> None:
         """A straight line of blocks from ``a`` to ``b``, both included."""
+    def dome(self, center: Coord, radius: float, pattern: PatternLike, hollow: bool = False) -> None:
+        """The upper half (``y >= center.y``) of a ball of ``radius`` blocks.
+        ``hollow=True`` keeps a one-block shell, open below.
+
+        >>> w.dome((10, 12, 10), 8, "glass", hollow=True)
+        """
+    def torus(self, center: Coord, major: float, minor: float, pattern: PatternLike, axis: str = "y") -> None:
+        """A ring: the blocks within ``minor`` of the circle of radius ``major``
+        around ``center``; it lies flat for ``axis="y"``."""
+    def roof(self, footprint: Any, kind: str = "gable", *, stairs: str, slab: str, full: Optional[str] = None) -> Box:
+        """A roof over ``footprint`` (a box; its lowest ``y`` is the eave level)
+        of oriented ``stairs`` and ``slab``, one block higher per step, with the
+        stair corners already joined. ``kind`` is ``"gable"`` (ridge along the
+        longer side; an odd width ends in a slab ridge), ``"hip"`` or ``"cone"``.
+        ``full`` closes the gable ends with that block. Returns the box it fills.
+
+        >>> w.roof(((0, 5, 0), (8, 5, 6)), stairs="oak_stairs", slab="oak_slab")
+        """
+    def arch(self, a: Coord, b: Coord, rise: int, thickness: int, pattern: PatternLike) -> None:
+        """An arch between the pillar blocks ``a`` and ``b`` (same ``y``): a half
+        ellipse ``rise`` blocks tall and ``thickness`` thick, one block deep.
+        ``rise=0`` is a flat lintel."""
+    def sweep(self, points: Iterable[Sequence[float]], radius: float, pattern: PatternLike,
+              curve: str = "catmull_rom", spacing: float = 1.0) -> None:
+        """A tube of ``radius`` blocks (at most 32) along a curve through
+        ``points``. ``curve`` is ``"catmull_rom"`` (passes through every point),
+        ``"bezier"`` (3n+1 points) or ``"polyline"``.
+
+        >>> w.sweep([(0, 5, 0), (10, 9, 4), (20, 5, 0)], 1.5, "stone_bricks")  # a curved bridge
+        """
     def replace(self, old: BlockLike, new: PatternLike, shape: Optional[ShapeLike] = None) -> None:
         """Inside ``shape`` (every block built so far when ``None``), every
         ``old`` block becomes ``new``, which can be a mix.
