@@ -60,12 +60,15 @@ La sección 2.D lista como pendientes dos cosas ya hechas según la sección 1.C
 - Consumes: `cantera colors build --jar <jar>... -o <out> --force` (`cantera-cli/src/main.rs`, `ColorsCommand::Build`).
 - Produces: campo `added` con la versión real de introducción de cada bloque.
 
-**Requisito externo:** hacen falta los `.jar` de cliente `1.21`, `1.21.1`, `1.21.2`, `1.21.3`, `1.21.4`, `1.21.5`, `1.21.6`, `1.21.7`, `1.21.8`, `1.21.9`, `1.21.10` en `local/` (hoy solo hay `1.20.jar`, `1.21.11.jar`, `26.2.jar`). La descarga requiere permiso del usuario (D25); **pedirlo antes de empezar**. Los `.jar` son material con derechos de Mojang: no se commitean (`local/` ya está fuera de git).
+**Decisiones tomadas (investigadas):**
+- Hay **dos** tablas con dos comandos: `cantera colors build --jar … -o crates/cantera-core/data/blocks.json --force` (colores) y `cantera blocks build --jar … -o crates/cantera-core/data/block_states.json --force` (estados; `registry.rs`). No hace falta generador nuevo.
+- Los `.jar` se descargan del manifiesto oficial `https://piston-meta.mojang.com/mc/game/version_manifest_v2.json` (campo `versions[].url` → `downloads.client.url`) a `local/` (ya ignorada por git; **no se commitean**). El usuario autorizó la descarga.
+- `version.rs::VERSIONS` salta de `1.21.8` a `1.21.11`: añadir `1.21.9` y `1.21.10` con su `data_version` leído de `version.json → world_version` dentro de cada `.jar` (`unzip -p <jar> version.json`). `26.3`/`26.4` quedan fuera de alcance.
 
-- [ ] **Step 1: Escribir el test que falla** en `crates/cantera-core/tests/pipeline.rs`: `blocks_added_in_intermediate_versions` — con `mc-version 1.21.4` el palette incluye `tuff_bricks`; con `1.20` no; con `1.21.11` sí. Y `block_states_added_matches_blocks`: todo bloque de `block_states.json` tiene el mismo `added` que en `blocks.json`.
-- [ ] **Step 2:** Ejecutar `cargo test -p cantera-core --test pipeline blocks_added_in_intermediate` → FALLA (hoy `tuff_bricks` aparece como `added = "1.21.11"`).
-- [ ] **Step 3:** Regenerar: `cargo run -p cantera-cli -- colors build --jar local/1.20.jar --jar local/1.21.jar ... --jar local/1.21.11.jar --jar local/26.2.jar -o crates/cantera-core/data/blocks.json --force` (jars en orden cronológico). Para `block_states.json` usar el mismo mecanismo que lo generó originalmente (buscar el generador con `grep -rn block_states crates/cantera-core/src`; si no hay comando, añadir `colors build --states-out` reutilizando `registry.rs`).
-- [ ] **Step 4:** Ejecutar `cargo test --workspace` → PASA. Revisar el diff del JSON: solo deben cambiar valores `added`.
+- [ ] **Step 1: Escribir los tests que fallan** en `crates/cantera-core/tests/pipeline.rs`: `blocks_added_in_intermediate_versions` (con `mc-version 1.21.4` el palette incluye `tuff_bricks`; con `1.20` no; con `1.21.11` sí) y `versions_table_has_1_21_9_and_1_21_10` (`version::find("1.21.10")` es `Ok`). Y `block_states_added_matches_blocks`: todo bloque comparte `added` en ambas tablas.
+- [ ] **Step 2:** Ejecutar `cargo test -p cantera-core --test pipeline` → FALLA.
+- [ ] **Step 3:** Descargar a `local/` los `.jar` de `1.21`, `1.21.1` … `1.21.10` con `curl` desde el manifiesto; añadir las dos líneas en `VERSIONS` (orden ascendente por `data_version`).
+- [ ] **Step 4:** Regenerar ambas tablas con los dos comandos de arriba, pasando los jars en orden cronológico: `1.20, 1.21, 1.21.1, …, 1.21.10, 1.21.11, 26.2`. Ejecutar `cargo test --workspace` → PASA; el diff del JSON solo debe cambiar `added`/`generated_from`.
 - [ ] **Step 5:** Actualizar fila D25 (ya no es limitación) y tachar el ítem en el documento de pendientes.
 - [ ] **Step 6:** Commit `feat: record the exact introduction version of every block (1.21–1.21.10)`.
 
@@ -80,14 +83,14 @@ La sección 2.D lista como pendientes dos cosas ya hechas según la sección 1.C
 **Interfaces:**
 - Produces: CI verde en `ubuntu-latest`, `windows-latest`, `macos-latest`; wheels descargables; instalador Windows que arranca.
 
-Esta tarea es de ida y vuelta con GitHub; **hacer push requiere permiso explícito del usuario**. Trabajar en una rama `ci-validacion`, no en `main`.
+Esta tarea es de ida y vuelta con GitHub (`origin = https://github.com/ianflcc/cantera.git`, `gh` ya autenticado como `ianflcc`). El usuario **autorizó push y ejecución de workflows** para esta tarea. Trabajar en la rama `ci-validacion`, no en `main`; el merge a `main` se hace con `gh pr merge` solo con CI verde.
 
-- [ ] **Step 1:** Crear la rama y pedir permiso para `git push -u origin ci-validacion`.
+- [ ] **Step 1:** Crear la rama y `git push -u origin ci-validacion`.
 - [ ] **Step 2:** Observar `ci.yml`: `gh run watch` / `gh run view --log-failed`. Corregir cada fallo (candidatos probables: librerías GTK/X11 en Linux, rutas POSIX en Windows para `CANTERA_TEST_PYTHON`, clippy distinto en macOS) y repetir hasta verde en las 3 plataformas. Un commit por arreglo.
 - [ ] **Step 3:** Disparar `wheels.yml` (`gh workflow run wheels.yml`) y comprobar que cada artefacto se instala en un venv limpio: `pip install <wheel>` y `python -c "import cantera; print(cantera.__version__)"`.
 - [ ] **Step 4:** Probar `release.yml` con una etiqueta de prueba (`v0.0.0-rc.test`) en el fork/rama, verificar que adjunta binarios y el instalador, y borrar la etiqueta y la release de prueba.
 - [ ] **Step 5:** Instalar `cantera-setup.exe` (de `installer/cantera.iss`) en Windows: comprobar que `cantera --version` funciona desde una consola nueva (PATH) y que la desinstalación limpia.
-- [ ] **Step 6:** Registrar resultados en `validacion-ci.md`, tachar el ítem y hacer merge a `main` (con permiso del usuario).
+- [ ] **Step 6:** Registrar resultados en `validacion-ci.md`, tachar el ítem y abrir PR y fusionar a `main` con `gh pr create` / `gh pr merge --squash` cuando todo esté verde.
 
 ---
 
@@ -307,6 +310,12 @@ Entregar en este orden (cada uno es un commit con su ciclo de test):
 
 ---
 
+## Método de ejecución (decidido)
+
+- **T1–T4:** *native* (tareas cortas, manuales o de configuración).
+- **T5–T12:** *subagent-driven* (un subagente `implementador` por tarea con revisión; `escalado` si se atora), porque cada una toca varios crates y los tests sirven de contrato.
+- T4 paso 4 (pegar en Minecraft) es el único paso que solo puede hacer el usuario.
+
 ## Orden recomendado
 
 1. **T1** (5 min) → **T2** (necesita permiso para `.jar`) → **T3 y T4** en paralelo (manuales).
@@ -318,4 +327,4 @@ Entregar en este orden (cada uno es un commit con su ciclo de test):
 
 - **Cobertura:** cada `[ ]` de 1.C (3 ítems), 2.B (3), 2.C (2) y 2.D (4) tiene tarea: T3, T4, T2, T5, T6, T7, T10, T9, T11, T1 (dithering ya hecho), T8, T12.
 - **Consistencia de tipos:** `Selection`/`Template`/`EditedWorld` son los existentes; `entities::*` (T8) lo consume T9; `RoofKind`/`WeatherOpts`/`RoadRules` se definen una sola vez.
-- **Supuestos a confirmar antes de ejecutar:** (a) hay generador para `block_states.json` o hay que añadirlo (T2 paso 3); (b) permiso para descargar `.jar` y para hacer push (T2, T3); (c) formato exacto de `.mcstructure` de la versión Bedrock objetivo (T12).
+- **Supuestos a confirmar antes de ejecutar:** (a) ~~generador de `block_states.json`~~ resuelto: `cantera blocks build`; (b) ~~permisos~~ concedidos por el usuario (descarga de `.jar`, push a `ci-validacion`); (c) **decidido**: `.mcstructure` apunta a Bedrock `1.21.x` estable más reciente cuyo `format_version` sea `1` y `version` `[1,21,0,0]` como mínimo; los bloques sin equivalente se reportan, no se inventan.
