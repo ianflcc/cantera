@@ -1611,6 +1611,44 @@ impl PyWorld {
                 );
             }
         }
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mcstructure"))
+        {
+            let report = CollectReport::default();
+            let (summary, counts) = py
+                .detach(|| -> cantera_core::Result<_> {
+                    let s = inner.save_mcstructure(&path, region, &report)?;
+                    let counts: Vec<(String, u64)> = inner
+                        .counts()
+                        .into_iter()
+                        .map(|(b, n)| (b.name().to_string(), n))
+                        .collect();
+                    Ok((s, counts))
+                })
+                .map_err(|e| from_core(&format!("{CALL}({})", path.display()), e))?;
+            let warnings: Vec<String> = report.warnings().iter().map(|w| w.to_string()).collect();
+            for w in &warnings {
+                PyErr::warn(
+                    py,
+                    &py.get_type::<CanteraWarning>(),
+                    &std::ffi::CString::new(w.as_str()).unwrap_or_default(),
+                    1,
+                )?;
+            }
+            return with_materials(
+                implicit_env,
+                PySaveSummary {
+                    path: path.display().to_string(),
+                    region: PyBox(summary.region),
+                    blocks: summary.blocks,
+                    counts,
+                    warnings,
+                    version: mc.name,
+                },
+            );
+        }
         let report = CollectReport::default();
         let summary = py
             .detach(|| inner.save(&path, mc, region, &report))
@@ -1765,6 +1803,63 @@ impl PyWorld {
             .detach(|| {
                 self.inner
                     .save_parts(&folder, &name, mc, max_size, region, &report)
+            })
+            .map_err(|e| from_core(&format!("{CALL}({})", folder.display()), e))?;
+        let parts: Vec<PyPartInfo> = summary
+            .parts
+            .iter()
+            .map(|p| PyPartInfo {
+                path: p.path.display().to_string(),
+                region: PyBox(p.region),
+                blocks: p.blocks,
+            })
+            .collect();
+        let files: Vec<String> = parts.iter().map(|p| p.path.clone()).collect();
+        Ok(PyPartsSummary {
+            folder: summary.dir.display().to_string(),
+            parts,
+            files,
+            blocks: summary.total_blocks,
+            version: mc.name,
+        })
+    }
+
+    /// Splits the build into vanilla structure files (`.nbt`, for structure
+    /// blocks and datapacks) of at most `tile` blocks per side (48 at most)
+    /// inside `folder`; empty tiles are skipped. Files are named
+    /// `<name>_<x>_<y>_<z>.nbt`.
+    #[pyo3(signature = (folder, *, name=None, tile=48, version=None, region=None))]
+    fn save_nbt_parts(
+        &self,
+        py: Python<'_>,
+        folder: PathBuf,
+        name: Option<String>,
+        tile: u32,
+        version: Option<&str>,
+        region: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyPartsSummary> {
+        const CALL: &str = "World.save_nbt_parts";
+        let mc = match version {
+            Some(v) => version_named(v, "World.save_nbt_parts(version)")?,
+            None => self.version,
+        };
+        let region = match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => None,
+        };
+        let name = name.unwrap_or_else(|| {
+            folder
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cantera")
+                .to_string()
+        });
+        let report = CollectReport::default();
+        let summary = py
+            .detach(|| {
+                self.inner
+                    .save_nbt_parts(&folder, &name, mc, tile, region, &report)
             })
             .map_err(|e| from_core(&format!("{CALL}({})", folder.display()), e))?;
         let parts: Vec<PyPartInfo> = summary

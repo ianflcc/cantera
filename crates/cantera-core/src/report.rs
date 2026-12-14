@@ -22,6 +22,7 @@ pub enum Warning {
     InteriorIgnored,
     BlockEntitiesDropped { count: usize },
     BlockNewerThanVersion { id: String, added: String },
+    NoBedrockEquivalent { id: String },
 }
 
 impl fmt::Display for Warning {
@@ -57,6 +58,10 @@ impl fmt::Display for Warning {
             Warning::BlockEntitiesDropped { count } => write!(
                 f,
                 "{count} blocks with extra data (chests, signs...) are not kept"
+            ),
+            Warning::NoBedrockEquivalent { id } => write!(
+                f,
+                "{id} has no Bedrock equivalent in the table; left as air in the .mcstructure"
             ),
             Warning::BlockNewerThanVersion { id, added } => write!(
                 f,

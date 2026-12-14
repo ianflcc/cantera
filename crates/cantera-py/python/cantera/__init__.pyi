@@ -848,6 +848,20 @@ class World:
         ``(256, 384, 256)``; an int ``n`` means ``(n, 384, n)``) and writes each
         non-empty tile as a ``.litematic`` file inside ``folder``.
         """
+    def save_nbt_parts(
+        self,
+        folder: Union[str, PathLike[str]],
+        *,
+        name: Optional[str] = None,
+        tile: int = 48,
+        version: Optional[str] = None,
+        region: Optional[RegionLike] = None,
+    ) -> PartsSummary:
+        """Splits the build into vanilla structure files (``.nbt``, loaded by
+        structure blocks and datapacks) of at most ``tile`` blocks per side
+        (48 is the structure block's limit) inside ``folder``, named
+        ``<name>_<x>_<y>_<z>.nbt``; empty tiles are skipped.
+        """
     def render(
         self,
         path: Union[str, PathLike[str], None] = None,

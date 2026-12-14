@@ -32,6 +32,7 @@ mod export;
 mod geom;
 mod grid;
 mod inspect;
+mod mcstructure;
 mod nbt;
 mod noise;
 mod ops;
@@ -64,6 +65,7 @@ pub use export::{write_litematic, write_schem, PartInfo, PartsSummary, SaveSumma
 pub use geom::IBox;
 pub use glam::{DVec3, IVec2, IVec3, UVec3};
 pub use inspect::{SliceAxis, MAX_SLICE_SIDE};
+pub use mcstructure::McstructureSummary;
 pub use noise::{NoiseKind, NoiseSpec};
 pub use orient::Orient;
 pub use pathfind::{find_path, PathError, RoadRules, WaterMode, MAX_CUT};
