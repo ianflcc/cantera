@@ -780,11 +780,7 @@ class World:
         over this world, so ``cantera run`` builds what the GUI shows. Later
         entries win. Returns the block names the file uses that are not blocks;
         those entries are skipped."""
-    @overload
-    def materials(self) -> List[Tuple[str, int]]: ...
-    @overload
-    def materials(self, format: str, stacks: bool = True) -> str: ...
-    def materials(self, format=None, stacks=True):
+    def materials(self, format: Optional[str] = None, stacks: bool = True) -> Union[List[Tuple[str, int]], str]:
         """The bill of materials: ``[(name, count), ...]``, most used first.
 
         With ``format`` (``"text"``, ``"md"`` or ``"csv"``) it is a string
