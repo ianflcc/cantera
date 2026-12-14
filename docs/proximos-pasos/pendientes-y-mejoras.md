@@ -32,7 +32,7 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
 
 ### C. Deuda técnica, validación pendiente y limitaciones actuales
 
-- [ ] **Ejecutar CI y flujo de publicación en GitHub Actions**: probar en GitHub `ci.yml`, `release.yml`, `wheels.yml`, compilación en macOS y el instalador de Windows (`installer/cantera.iss`).
+- [x] **Ejecutar CI y flujo de publicación en GitHub Actions** (hecho, ver `validacion-ci.md`): probar en GitHub `ci.yml`, `release.yml`, `wheels.yml`, compilación en macOS y el instalador de Windows (`installer/cantera.iss`).
 - [ ] **Verificación visual dentro de Minecraft**: abrir los `.litematic` generados por `examples/` (`casa`, `torre`, `castillo`, `pueblo`, `ciudad`) dentro del juego con Litematica y WorldEdit para confirmar visualmente escaleras, puertas rotadas y carga sin avisos.
 - [x] ~~**Completar versiones intermedias en tablas de datos**~~ (hecho 2026-12-13: tablas regeneradas con `.jar` de 1.20, 1.21 a 1.21.11 y 26.2; `1.21.9` y `1.21.10` añadidas a `version.rs`; decisión `D25` resuelta)
 - [x] ~~**Limitaciones del renderer sin ventana (`cantera-render`)**~~: geometría no cúbica compartida en `cantera-core::shape` (escaleras, losas, puertas, trampillas, vallas, muros, paneles, antorchas y plantas) integrada en `cantera-render/src/mesh.rs` a LOD 0.
