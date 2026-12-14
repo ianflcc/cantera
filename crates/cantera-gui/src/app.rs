@@ -18,7 +18,8 @@ use crate::state::{error_message, filter_counts, materials_text, search_blocks, 
 use crate::theme::{self, Palette, ThemeMode};
 use crate::tools::{
     apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection,
-    viewport_accepts_pointer, BrushShape, Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
+    viewport_accepts_pointer, Anchor, BrushShape, Selection, Tool, ToolAction, ToolOptions,
+    MAX_RADIUS,
 };
 use crate::ui_kit;
 use crate::view::atlas::{block_keys, block_tiles, flat_tile, Atlas};
@@ -117,6 +118,7 @@ pub struct CanteraApp {
     colors_gen: u64,
     export_gen: u64,
     exporting: bool,
+    template_anchor: Anchor,
     save_gen: u64,
     saving: bool,
     /// Where the project was last saved or opened from.
@@ -259,6 +261,7 @@ impl CanteraApp {
             ctx: cc.egui_ctx.clone(),
             export_gen: 0,
             exporting: false,
+            template_anchor: Anchor::BottomCenter,
             save_gen: 0,
             saving: false,
             project_path: None,
@@ -635,6 +638,9 @@ impl CanteraApp {
                     Ok(Output::Exported { revision, .. }) => {
                         self.exporting = false;
                         self.project.exported(revision);
+                    }
+                    Ok(Output::TemplateSaved(_)) => {
+                        self.exporting = false;
                     }
                     Ok(Output::Saved { path, revision }) => {
                         self.saving = false;
@@ -1460,6 +1466,28 @@ impl CanteraApp {
                 }
                 Err(e) => self.project.error = error_message(&e),
             }
+        }
+    }
+
+    fn save_template_dialog(&mut self, sel: Selection) {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Litematica", &["litematic"])
+            .add_filter("Sponge schematic (WorldEdit)", &["schem"])
+            .set_file_name("piece.litematic");
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        self.remember_dir(&path);
+        match self.project.template_job(sel, self.template_anchor, path) {
+            Some(job) => {
+                self.export_gen = self.worker.submit(job);
+                self.exporting = true;
+                self.progress = None;
+            }
+            None => self.project.error = Some(self.locale.strings().template_empty.into()),
         }
     }
 
@@ -2324,6 +2352,7 @@ impl CanteraApp {
         };
         let mut edit = None;
         let mut clear = false;
+        let mut save_template = false;
         ui.horizontal_wrapped(|ui| {
             for (label, corner) in [("From", &mut sel.a), ("To", &mut sel.b)] {
                 ui.label(label);
@@ -2382,7 +2411,32 @@ impl CanteraApp {
                 clear = true;
             }
         });
+        let strings = self.locale.strings();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(strings.anchor);
+            let name = |a: Anchor| match a {
+                Anchor::MinCorner => strings.anchor_min,
+                _ => strings.anchor_bottom_center,
+            };
+            egui::ComboBox::from_id_salt("template_anchor")
+                .selected_text(name(self.template_anchor))
+                .show_ui(ui, |ui| {
+                    for a in [Anchor::BottomCenter, Anchor::MinCorner] {
+                        ui.selectable_value(&mut self.template_anchor, a, name(a));
+                    }
+                });
+            if ui
+                .add_enabled(!self.exporting, egui::Button::new(strings.save_template))
+                .on_hover_text(".litematic / .schem")
+                .clicked()
+            {
+                save_template = true;
+            }
+        });
         self.selection = Some(sel);
+        if save_template {
+            self.save_template_dialog(sel);
+        }
         if clear {
             self.selection = None;
             self.selecting = false;

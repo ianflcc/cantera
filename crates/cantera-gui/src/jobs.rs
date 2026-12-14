@@ -12,7 +12,7 @@ use cantera_core::{
     match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, GridParams, ModelParams, Pipeline,
     Report, Stage, TextureLibrary, Warning,
 };
-use cantera_world::{UVec3, World, WorldOptions};
+use cantera_world::{Template, UVec3, World, WorldOptions};
 use glam::Vec3;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -72,6 +72,13 @@ pub enum Job {
         max_size: UVec3,
         revision: u64,
     },
+    /// Writes a selection cut out of the edited world as a reusable
+    /// `.litematic` or `.schem` (the format comes from the extension).
+    SaveTemplate {
+        template: Template,
+        mc: &'static McVersion,
+        path: PathBuf,
+    },
     /// Writes a `.cantera` project.
     SaveProject {
         file: Box<ProjectFile>,
@@ -86,7 +93,10 @@ impl Job {
             Job::Convert { .. } | Job::OpenSchematic { .. } => 0,
             Job::Textures { .. } => 1,
             Job::BuildColors { .. } => 2,
-            Job::Export { .. } | Job::ExportWorld { .. } | Job::ExportParts { .. } => 3,
+            Job::Export { .. }
+            | Job::ExportWorld { .. }
+            | Job::ExportParts { .. }
+            | Job::SaveTemplate { .. } => 3,
             Job::SaveProject { .. } => 4,
         }
     }
@@ -111,8 +121,16 @@ pub enum Output {
     Converted(Box<Converted>),
     Textures(Vec<(String, Option<BlockFaces>)>),
     ColorsBuilt(PathBuf),
-    Exported { path: PathBuf, revision: u64 },
-    Saved { path: PathBuf, revision: u64 },
+    Exported {
+        path: PathBuf,
+        revision: u64,
+    },
+    Saved {
+        path: PathBuf,
+        revision: u64,
+    },
+    /// A selection was saved as a template; the project is untouched.
+    TemplateSaved(PathBuf),
 }
 
 pub enum Event {
@@ -330,6 +348,14 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 path: dir,
                 revision,
             })
+        }
+        Job::SaveTemplate { template, mc, path } => {
+            report.progress(Stage::Export, 0, 1);
+            template
+                .cells()
+                .save(&path, mc, Some(template.bounds()), report)?;
+            report.progress(Stage::Export, 1, 1);
+            Ok(Output::TemplateSaved(path))
         }
         Job::SaveProject {
             file,
@@ -682,6 +708,34 @@ mod tests {
             _ => panic!("expected an export"),
         }
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn save_template_job_writes_a_loadable_piece() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Worker::spawn(Box::new(|| {}));
+        let mut world = World::new();
+        for x in 0..4 {
+            world.set(
+                cantera_world::IVec3::new(x, 0, 0),
+                cantera_world::BlockId::parse("minecraft:stone").unwrap(),
+            );
+        }
+        let template = Template::from_world(&world, cantera_world::IVec3::ZERO).unwrap();
+        for ext in ["litematic", "schem"] {
+            let path = dir.path().join(format!("piece.{ext}"));
+            w.submit(Job::SaveTemplate {
+                template: template.clone(),
+                mc: version::latest(),
+                path: path.clone(),
+            });
+            match done(&mut w).1.unwrap() {
+                Output::TemplateSaved(p) => assert_eq!(p, path),
+                _ => panic!("expected a template"),
+            }
+            let back = Template::load(&path, cantera_world::IVec3::ZERO).unwrap();
+            assert_eq!(back.block_count(), 4, "{ext}");
+        }
     }
 
     #[test]

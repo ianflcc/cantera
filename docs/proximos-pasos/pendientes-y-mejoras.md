@@ -71,7 +71,7 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
 
 - [ ] **Sincronización en vivo entre `cantera.mcp` y `cantera-gui`**
   Permitir que una sesión del servidor MCP (`python -m cantera.mcp`) se conecte a una ventana abierta de `cantera-gui`: los cambios del agente se ven al instante en 3D, y los retoques manuales del usuario quedan disponibles para que el agente los consulte o respete.
-- [ ] **Guardar selección de la GUI como `Template` reutilizable**
+- [x] **Guardar selección de la GUI como `Template` reutilizable** (hecho: botón «Guardar como plantilla…» en la fila de selección, ancla esquina mínima o centro de la base)
   En la herramienta `Select` de `cantera-gui`, añadir exportación directa de la caja seleccionada a `.litematic` / `.schem` (o plantilla con ancla elegible) para reutilizar piezas retocadas a mano desde scripts con `c.load(...)` y `paste_many`.
 
 ### D. Evolución "v2" del conversor 3D y formatos de salida

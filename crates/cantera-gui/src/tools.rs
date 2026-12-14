@@ -2,7 +2,7 @@
 //! brushes, mirror symmetry and region (selection) operations.
 
 use crate::view::pick::{neighbor, Hit};
-use cantera_world::{BlockId, EditKind, EditedWorld, IBox, WorldEdit};
+use cantera_world::{BlockId, EditKind, EditedWorld, IBox, Template, WorldEdit};
 use glam::{IVec3, Vec3};
 
 /// Lowest and highest buildable block heights; cells outside are dropped.
@@ -234,6 +234,46 @@ impl Selection {
             (lo.z..=hi.z).flat_map(move |z| (lo.x..=hi.x).map(move |x| IVec3::new(x, y, z)))
         })
     }
+}
+
+/// Which cell of a saved selection is the template's anchor (the point
+/// that lands on the target when it is pasted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// The lowest corner of the box.
+    MinCorner,
+    /// The middle of the footprint at the lowest layer: the natural spot
+    /// for a building.
+    BottomCenter,
+    /// A world cell; it may lie outside the box.
+    Cell(IVec3),
+}
+
+impl Anchor {
+    /// The anchor as a world position for a template cut from `b`.
+    pub fn position(self, b: &IBox) -> IVec3 {
+        match self {
+            Anchor::MinCorner => b.min,
+            Anchor::BottomCenter => IVec3::new(
+                b.min.x + (b.max.x - b.min.x) / 2,
+                b.min.y,
+                b.min.z + (b.max.z - b.min.z) / 2,
+            ),
+            Anchor::Cell(p) => p,
+        }
+    }
+}
+
+/// The blocks of the selection (with the hand edits) as a reusable
+/// template. `None` when the selection lies above or below the buildable
+/// heights.
+pub fn selection_to_template(
+    sel: Selection,
+    world: &EditedWorld,
+    anchor: Anchor,
+) -> Option<Template> {
+    let b = sel.to_box()?;
+    Some(world.materialize().copy_region(b, anchor.position(&b)))
 }
 
 /// Every cell of the selection becomes an edit of `block` (air included).
@@ -746,5 +786,121 @@ mod tests {
             b: IVec3::new(3, 1, 3),
         };
         assert!(hollow_selection(thin, &w).changes.is_empty());
+    }
+
+    fn stone_world() -> EditedWorld {
+        let mut w = cantera_world::World::new();
+        w.set(IVec3::new(2, 0, 3), BlockId::intern("minecraft:stone"));
+        w.set(IVec3::new(3, 1, 3), BlockId::intern("minecraft:oak_planks"));
+        w.set(IVec3::new(40, 0, 40), BlockId::intern("minecraft:dirt"));
+        EditedWorld::new(std::sync::Arc::new(w))
+    }
+
+    #[test]
+    fn selection_template_has_selection_bounds() {
+        let world = stone_world();
+        let sel = Selection {
+            a: IVec3::new(4, 2, 5),
+            b: IVec3::new(0, 0, 0),
+        };
+        let t = selection_to_template(sel, &world, Anchor::MinCorner).unwrap();
+        assert_eq!(t.bounds(), IBox::new(IVec3::ZERO, IVec3::new(4, 2, 5)));
+        assert_eq!(t.anchor(), IVec3::ZERO);
+        assert_eq!(t.block_count(), 2, "the dirt outside is left out");
+    }
+
+    #[test]
+    fn selection_template_includes_hand_edits() {
+        let mut world = stone_world();
+        let e = world.plan_fill(
+            EditKind::Region,
+            IBox::new(IVec3::new(1, 0, 1), IVec3::new(1, 0, 1)),
+            BlockId::intern("minecraft:gold_block"),
+        );
+        world.apply(&e);
+        let sel = Selection {
+            a: IVec3::ZERO,
+            b: IVec3::new(4, 2, 5),
+        };
+        let t = selection_to_template(sel, &world, Anchor::MinCorner).unwrap();
+        assert_eq!(t.block_count(), 3);
+    }
+
+    #[test]
+    fn anchor_bottom_center_is_inside_footprint() {
+        let world = stone_world();
+        for (a, b) in [
+            (IVec3::new(0, 5, 0), IVec3::new(8, 9, 6)),
+            (IVec3::new(-3, -2, -3), IVec3::new(-3, 0, -3)),
+            (IVec3::new(-7, 0, 1), IVec3::new(-2, 3, 2)),
+        ] {
+            let sel = Selection { a, b };
+            let t = selection_to_template(sel, &world, Anchor::BottomCenter).unwrap();
+            let (lo, hi, at) = (sel.min(), sel.max(), t.anchor());
+            assert_eq!(at.y, lo.y.max(Y_MIN));
+            assert!(
+                (lo.x..=hi.x).contains(&at.x) && (lo.z..=hi.z).contains(&at.z),
+                "{at}"
+            );
+        }
+        let t = selection_to_template(
+            Selection {
+                a: IVec3::ZERO,
+                b: IVec3::new(8, 1, 6),
+            },
+            &world,
+            Anchor::BottomCenter,
+        )
+        .unwrap();
+        assert_eq!(t.anchor(), IVec3::new(4, 0, 3));
+        let t = selection_to_template(
+            Selection {
+                a: IVec3::ZERO,
+                b: IVec3::new(8, 1, 6),
+            },
+            &world,
+            Anchor::Cell(IVec3::new(9, 9, 9)),
+        )
+        .unwrap();
+        assert_eq!(t.anchor(), IVec3::new(9, 9, 9));
+    }
+
+    #[test]
+    fn selection_outside_buildable_height_returns_none() {
+        let world = stone_world();
+        for (y0, y1) in [(400, 500), (-200, -100)] {
+            let sel = Selection {
+                a: IVec3::new(0, y0, 0),
+                b: IVec3::new(3, y1, 3),
+            };
+            assert!(selection_to_template(sel, &world, Anchor::MinCorner).is_none());
+        }
+    }
+
+    #[test]
+    fn template_roundtrip_through_litematic_equals_original_cells() {
+        let world = stone_world();
+        let sel = Selection {
+            a: IVec3::new(0, 0, 0),
+            b: IVec3::new(5, 3, 5),
+        };
+        let t = selection_to_template(sel, &world, Anchor::MinCorner).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mc = cantera_core::version::latest();
+        for ext in ["litematic", "schem"] {
+            let path = dir.path().join(format!("piece.{ext}"));
+            t.cells()
+                .save(&path, mc, Some(t.bounds()), &cantera_core::NoReport)
+                .unwrap();
+            let back = Template::load(&path, IVec3::ZERO).unwrap();
+            assert_eq!(back.block_count(), t.block_count(), "{ext}");
+            for p in sel.cells() {
+                assert_eq!(
+                    back.cells().get(p - t.bounds().min),
+                    t.cells().get(p),
+                    "{ext} {p}"
+                );
+            }
+        }
     }
 }

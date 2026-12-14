@@ -3,7 +3,7 @@
 
 use crate::jobs::{Converted, Job};
 use crate::project_file::{ProjectFile, Source};
-use crate::tools;
+use crate::tools::{self, selection_to_template, Anchor, Selection};
 use cantera_core::version::McVersion;
 use cantera_core::{format_count, BlockTable, CanteraError, GridParams, ModelParams, Warning};
 use cantera_world::{
@@ -347,6 +347,14 @@ impl Project {
             max_size,
             revision: self.revision,
         })
+    }
+
+    /// The job that saves `sel` as a template at `path`; `None` when the
+    /// selection holds no blocks (or no model is open).
+    pub fn template_job(&self, sel: Selection, anchor: Anchor, path: PathBuf) -> Option<Job> {
+        let (world, mc) = (self.world.as_ref()?, self.mc?);
+        let template = selection_to_template(sel, world, anchor)?;
+        (template.block_count() > 0).then_some(Job::SaveTemplate { template, mc, path })
     }
 
     /// The job that saves the project to `path`.
