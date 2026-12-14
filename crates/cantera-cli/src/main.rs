@@ -105,6 +105,12 @@ enum UpArg {
     Z,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum AlphaArg {
+    Cutout,
+    Glass,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum FillArg {
     Hollow,
@@ -170,6 +176,12 @@ struct ConvertArgs {
     /// Apply 3D ordered dithering in OKLab space to smooth color gradients
     #[arg(long)]
     dither: bool,
+    /// Use slabs and stairs where the model's surface slopes
+    #[arg(long)]
+    slopes: bool,
+    /// How to treat translucent texture pixels: drop them, or make stained glass
+    #[arg(long, value_enum, default_value = "cutout")]
+    alpha: AlphaArg,
     /// Overwrite the output file if it exists
     #[arg(long)]
     force: bool,
@@ -221,6 +233,8 @@ fn convert(args: ConvertArgs) -> Result<()> {
             mc_version: args.mc_version,
             colors: args.colors,
             dither: args.dither,
+            slopes: args.slopes,
+            glass: args.alpha == AlphaArg::Glass,
         };
         let report = CliReport::new();
         let resolved = params.resolve(&report)?;
@@ -308,6 +322,8 @@ fn convert(args: ConvertArgs) -> Result<()> {
         mc_version: args.mc_version,
         colors: args.colors,
         dither: args.dither,
+        slopes: args.slopes,
+        glass: args.alpha == AlphaArg::Glass,
     };
     let report = CliReport::new();
     let result = cantera_core::convert(&options, &report);

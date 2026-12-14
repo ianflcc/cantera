@@ -138,9 +138,11 @@ pub fn load(
 /// (`"all"`, `"survival"`, `"wool"`, `"concrete"`, `"terracotta"`) or the
 /// path of a block list. `solid=True` fills the inside, `block` forces one
 /// block for everything, `exclude` removes blocks from the palette and `up`
-/// is `"y"` or `"z"` (STL files default to z).
+/// is `"y"` or `"z"` (STL files default to z). `slopes=True` uses slabs and
+/// stairs where the surface slopes; `glass=True` makes stained glass of
+/// translucent texture pixels instead of dropping them.
 #[pyfunction]
-#[pyo3(signature = (path, *, size=None, height=None, scale=None, up=None, palette="all", solid=false, block=None, interior=None, exclude=None, anchor=None))]
+#[pyo3(signature = (path, *, size=None, height=None, scale=None, up=None, palette="all", solid=false, block=None, interior=None, exclude=None, anchor=None, slopes=false, glass=false))]
 #[allow(clippy::too_many_arguments)]
 pub fn from_model(
     py: Python<'_>,
@@ -155,6 +157,8 @@ pub fn from_model(
     interior: Option<String>,
     exclude: Option<Vec<String>>,
     anchor: Option<&Bound<'_, PyAny>>,
+    slopes: bool,
+    glass: bool,
 ) -> PyResult<PyTemplate> {
     const CALL: &str = "from_model";
     let given = [size.is_some(), height.is_some(), scale.is_some()]
@@ -213,6 +217,8 @@ pub fn from_model(
         palette: source,
         exclude: exclude.unwrap_or_default().into_iter().collect(),
         block,
+        slopes,
+        glass,
         ..GridParams::default()
     };
     let report = CollectReport::default();

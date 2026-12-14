@@ -913,6 +913,8 @@ def from_model(
     interior: Optional[str] = None,
     exclude: Optional[Sequence[str]] = None,
     anchor: Optional[Coord] = None,
+    slopes: bool = False,
+    glass: bool = False,
 ) -> Template:
     """Converts a 3D model (``.obj``, ``.glb``, ``.gltf``, ``.stl``) into a
     ``Template``, picking blocks by color.
@@ -923,6 +925,9 @@ def from_model(
     ``"terracotta"`` or the path of a block list. ``solid=True`` fills the
     inside, ``block`` forces one block everywhere and ``exclude`` removes
     blocks from the palette. ``up`` is ``"y"`` or ``"z"`` (STL defaults to z).
+    ``slopes=True`` swaps in slabs and stairs of the matched material where the
+    surface is thin or sloped (never more blocks than without); ``glass=True``
+    makes stained glass of translucent texture pixels instead of dropping them.
 
     >>> statue = from_model("statue.glb", height=40)
     >>> w.paste(statue, (100, 0, 100))

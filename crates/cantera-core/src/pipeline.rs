@@ -8,7 +8,7 @@ use crate::grid::{self, BlockGrid, FillMode, GridOptions};
 use crate::load;
 use crate::mesh::Mesh;
 use crate::report::{CollectReport, Report, Stage, Warning};
-use crate::sample::{sample_surface_with, SurfaceMap};
+use crate::sample::{sample_with_glass, SurfaceMap};
 use crate::transform::{self, SizeSpec, Up};
 use crate::version::{self, McVersion};
 use crate::WORLD_HEIGHT;
@@ -52,6 +52,12 @@ pub struct GridParams {
     /// Apply 3D ordered dithering in OKLab space when matching colors.
     #[serde(default)]
     pub dither: bool,
+    /// Slabs and stairs from the model's slopes.
+    #[serde(default)]
+    pub slopes: bool,
+    /// Stained glass for translucent parts of the model.
+    #[serde(default)]
+    pub glass: bool,
 }
 
 impl Default for GridParams {
@@ -65,6 +71,8 @@ impl Default for GridParams {
             mc_version: None,
             colors: None,
             dither: false,
+            slopes: false,
+            glass: false,
         }
     }
 }
@@ -78,6 +86,8 @@ pub struct Resolved {
     pub force: Option<String>,
     pub interior: Option<String>,
     pub dither: bool,
+    pub slopes: bool,
+    pub glass: bool,
 }
 
 impl GridParams {
@@ -109,6 +119,8 @@ impl GridParams {
             force: self.block.clone(),
             interior: self.interior.clone(),
             dither: self.dither,
+            slopes: self.slopes,
+            glass: self.glass,
         })
     }
 }
@@ -117,6 +129,8 @@ impl GridParams {
 pub struct Sampled {
     pub dims: UVec3,
     pub surface: SurfaceMap,
+    /// Cells reached only by translucent samples.
+    pub glass: SurfaceMap,
     /// The model's triangles in grid coordinates (`0..dims` on each axis),
     /// to draw it over the blocks.
     pub triangles: Arc<Vec<[Vec3; 3]>>,
@@ -136,6 +150,9 @@ pub fn match_grid(s: &Sampled, r: &Resolved, report: &dyn Report) -> Result<Bloc
             force_block: r.force.as_deref(),
             interior: r.interior.as_deref(),
             dither: r.dither,
+            slopes: r.slopes,
+            glass: r.glass.then_some(&s.glass),
+            data_version: r.mc.data_version,
         },
         report,
     )
@@ -211,7 +228,7 @@ impl Pipeline {
             warnings.push(w);
         }
         report.progress(Stage::Sample, 0, 1);
-        let surface = sample_surface_with(&mesh, dims, report)?;
+        let crate::sample::Sampling { surface, glass } = sample_with_glass(&mesh, dims, report)?;
         report.progress(Stage::Sample, 1, 1);
         let triangles = mesh
             .triangles
@@ -221,6 +238,7 @@ impl Pipeline {
         let sampled = Arc::new(Sampled {
             dims,
             surface,
+            glass,
             triangles: Arc::new(triangles),
             warnings,
         });

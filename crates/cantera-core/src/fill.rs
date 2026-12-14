@@ -115,6 +115,7 @@ mod tests {
                     crate::sample::CellColor {
                         sum: glam::Vec3::ONE,
                         n: 1,
+                        ..Default::default()
                     },
                 )
             })

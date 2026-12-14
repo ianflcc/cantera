@@ -1,8 +1,8 @@
 mod common;
 
 use cantera_core::{
-    convert, CanteraError, CollectReport, ConvertOptions, FillMode, PaletteSource, Report,
-    SizeSpec, Stage, Up, Warning,
+    convert, CanteraError, CollectReport, ConvertOptions, FillMode, NoReport, PaletteSource,
+    Pipeline, Report, SizeSpec, Stage, Up, Warning,
 };
 use serde::Deserialize;
 use std::io::Read;
@@ -66,6 +66,8 @@ fn options(dir: &Path, input: PathBuf, output: &str) -> ConvertOptions {
         mc_version: None,
         colors: Some(write_test_table(dir)),
         dither: false,
+        slopes: false,
+        glass: false,
     }
 }
 
@@ -254,4 +256,99 @@ fn reports_every_stage() {
     ] {
         assert!(seen.contains(&stage), "{stage:?} missing from {seen:?}");
     }
+}
+
+/// A 45 degree ramp, two triangles (STL is Z-up: it rises along x).
+fn write_ramp(dir: &Path) -> PathBuf {
+    let v = |x: f32, y: f32, z: f32| {
+        format!(
+            "vertex {x} {y} {z}
+"
+        )
+    };
+    let mut text = String::from(
+        "solid r
+",
+    );
+    for tri in [
+        [(0.0, 0.0, 0.0), (10.0, 0.0, 10.0), (10.0, 10.0, 10.0)],
+        [(0.0, 0.0, 0.0), (10.0, 10.0, 10.0), (0.0, 10.0, 0.0)],
+    ] {
+        text += "facet normal -0.7071 0 0.7071
+outer loop
+";
+        for (x, y, z) in tri {
+            text += &v(x, y, z);
+        }
+        text += "endloop
+endfacet
+";
+    }
+    text += "endsolid r
+";
+    let path = dir.join("ramp.stl");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn ramp_grid(dir: &Path, slopes: bool) -> cantera_core::BlockGrid {
+    let report = NoReport;
+    let mut pipeline = Pipeline::open(&write_ramp(dir), &report).unwrap();
+    let sampled = pipeline
+        .sample(
+            &cantera_core::ModelParams {
+                size: SizeSpec::Size(16),
+                up: None,
+            },
+            &report,
+        )
+        .unwrap();
+    let params = cantera_core::GridParams {
+        block: Some("stone".into()),
+        slopes,
+        ..Default::default()
+    };
+    pipeline.grid(&sampled, &params, &report).unwrap()
+}
+
+#[test]
+fn slopes_turn_a_ramp_into_stairs_without_adding_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let flat = ramp_grid(dir.path(), false);
+    let sloped = ramp_grid(dir.path(), true);
+    assert_eq!(flat.total_blocks(), sloped.total_blocks());
+    assert!(flat.palette.iter().all(|p| !p.contains("stairs")));
+    let used: Vec<&String> = sloped
+        .cells
+        .iter()
+        .filter(|&&c| c != 0)
+        .map(|&c| &sloped.palette[c as usize])
+        .collect();
+    let stairs = used
+        .iter()
+        .filter(|p| p.starts_with("minecraft:stone_stairs["))
+        .count();
+    assert!(
+        stairs * 2 > used.len(),
+        "a 45 degree ramp is mostly stairs: {stairs} of {}",
+        used.len()
+    );
+    // The ramp rises towards +x, so the tall back is east.
+    assert!(used
+        .iter()
+        .any(|p| p.contains("stone_stairs[facing=east,half=bottom")));
+    assert!(used.iter().all(|p| !p.contains("facing=west")), "{used:?}");
+}
+
+#[test]
+fn slopes_off_matches_current_output_byte_for_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = ramp_grid(dir.path(), false);
+    let b = ramp_grid(dir.path(), false);
+    assert_eq!(a, b);
+    // And the flag leaves the model's other settings alone: same cells set.
+    let c = ramp_grid(dir.path(), true);
+    let occupied =
+        |g: &cantera_core::BlockGrid| g.cells.iter().map(|&x| x != 0).collect::<Vec<_>>();
+    assert_eq!(occupied(&a), occupied(&c));
 }

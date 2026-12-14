@@ -98,6 +98,8 @@ cantera never overwrites an existing output file unless you pass `--force`.
 | `--mc-version 1.21.4` | Target Minecraft version | newest known |
 | `--colors <file.json>` | Use another color table | the bundled one |
 | `--dither` | Apply 3D ordered dithering in OKLab space | off |
+| `--slopes` | Slabs and stairs of the matched block where the surface is thin or sloped (never more blocks) | off |
+| `--alpha cutout\|glass` | Translucent texture pixels: drop them, or make stained glass | `cutout` |
 | `--force` | Overwrite the output file if it exists | off |
 
 `--size`, `--height` and `--scale` are mutually exclusive.

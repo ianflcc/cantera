@@ -287,3 +287,19 @@ def test_from_model_converts_an_obj(tmp_path):
         c.from_model(obj, up="w")
     with pytest.raises(OSError):
         c.from_model(tmp_path / "missing.obj")
+
+
+def test_from_model_slopes_make_stairs_from_a_ramp(tmp_path):
+    ramp = tmp_path / "ramp.obj"
+    # Rises along x: the far edge is 10 up.
+    ramp.write_text("v 0 0 0\nv 10 10 0\nv 10 10 10\nv 0 0 10\nf 1 2 3 4\n")
+    flat = c.from_model(ramp, size=16, block="stone")
+    sloped = c.from_model(ramp, size=16, block="stone", slopes=True)
+    assert len(sloped) == len(flat)
+    w = c.World()
+    w.paste(sloped, (0, 0, 0))
+    names = {n for n, _ in w.materials()}
+    assert any("stone_stairs" in n for n in names), names
+    plain = c.World()
+    plain.paste(flat, (0, 0, 0))
+    assert {n for n, _ in plain.materials()} == {"minecraft:stone"}

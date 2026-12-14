@@ -22,6 +22,7 @@ pub mod registry;
 pub mod report;
 pub mod sample;
 pub mod shape;
+pub mod slopes;
 pub mod textures;
 pub mod transform;
 pub mod version;
@@ -66,6 +67,10 @@ pub struct ConvertOptions {
     pub colors: Option<PathBuf>,
     /// Apply 3D ordered dithering in OKLab space when matching colors.
     pub dither: bool,
+    /// Slabs and stairs from the model's slopes.
+    pub slopes: bool,
+    /// Stained glass for the translucent parts of the model.
+    pub glass: bool,
 }
 
 pub struct ConvertSummary {
@@ -88,6 +93,8 @@ pub fn convert(opts: &ConvertOptions, report: &dyn Report) -> Result<ConvertSumm
         mc_version: opts.mc_version.clone(),
         colors: opts.colors.clone(),
         dither: opts.dither,
+        slopes: opts.slopes,
+        glass: opts.glass,
     };
     // Version, table and palette are checked before the (slow) model load.
     let resolved = params.resolve(report)?;

@@ -27,6 +27,12 @@ pub struct GridOptions<'a> {
     pub interior: Option<&'a str>,
     /// Apply 3D ordered dithering in OKLab space when matching colors.
     pub dither: bool,
+    /// Slabs and stairs where the surface's shape asks for them; needs
+    /// `data_version` to leave out blocks the target game lacks.
+    pub slopes: bool,
+    /// Glass in the cells only translucent samples reached.
+    pub glass: Option<&'a SurfaceMap>,
+    pub data_version: i32,
 }
 
 /// Dense block grid; `palette[0]` is air.
@@ -207,6 +213,12 @@ pub fn build_grid(
     }
 
     grid.palette = names.ids;
+    if opts.slopes {
+        crate::slopes::apply_slopes(&mut grid, surface, opts.data_version);
+    }
+    if let (Some(glass), None) = (opts.glass, opts.force_block) {
+        crate::slopes::apply_glass(&mut grid, glass, surface);
+    }
     Ok(grid)
 }
 
@@ -254,6 +266,9 @@ mod tests {
             force_block: force,
             interior,
             dither: false,
+            slopes: false,
+            glass: None,
+            data_version: i32::MAX,
         }
     }
 

@@ -10,20 +10,74 @@ const STEP: f32 = 0.5;
 /// Triangles below this area are treated as degenerate and skipped.
 const MIN_AREA: f32 = 1e-12;
 const ALPHA_CUTOFF: f32 = 0.5;
+/// Samples at least this opaque but below the cutoff are glass, not holes.
+const GLASS_MIN_ALPHA: f32 = 0.1;
+/// Fixed-point scale of the summed normals, so sums do not depend on the
+/// order threads add them in.
+const NORMAL_ONE: f32 = (1 << 20) as f32;
 /// Triangles between cancellation polls.
 const CANCEL_EVERY: usize = 4096;
 
 /// Running sum of linear RGB samples that landed in one cell.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CellColor {
     pub sum: Vec3,
     pub n: u32,
+    /// Sum of the surface normals of the samples, in units of `2^-20`
+    /// (integers, so the sum is the same in any order).
+    pub nsum: [i64; 3],
+    /// Which of the 8 half-cells (bit `x | y << 1 | z << 2`) hold a sample.
+    pub sub: u8,
 }
 
 impl CellColor {
     pub fn mean(&self) -> Vec3 {
         self.sum / self.n.max(1) as f32
     }
+
+    /// The mean surface normal (unit length), or zero when the samples
+    /// cancel out or carry none.
+    pub fn normal(&self) -> Vec3 {
+        let v = Vec3::new(
+            self.nsum[0] as f32,
+            self.nsum[1] as f32,
+            self.nsum[2] as f32,
+        );
+        v.normalize_or_zero()
+    }
+
+    /// The fraction of the cell's 8 half-cells the surface passes through.
+    pub fn fill(&self) -> f32 {
+        self.sub.count_ones() as f32 / 8.0
+    }
+
+    fn add(&mut self, rgb: Vec3, p: Vec3, cell: UVec3, normal: Vec3) {
+        self.sum += rgb;
+        self.n += 1;
+        for k in 0..3 {
+            self.nsum[k] += (normal[k] * NORMAL_ONE).round() as i64;
+        }
+        let f = p - cell.as_vec3();
+        self.sub |=
+            1 << (u32::from(f.x >= 0.5) | u32::from(f.y >= 0.5) << 1 | u32::from(f.z >= 0.5) << 2);
+    }
+
+    fn absorb(&mut self, o: CellColor) {
+        self.sum += o.sum;
+        self.n += o.n;
+        for k in 0..3 {
+            self.nsum[k] += o.nsum[k];
+        }
+        self.sub |= o.sub;
+    }
+}
+
+/// What sampling a model leaves: the opaque surface, and the cells only
+/// partly transparent samples reached (glass panes, windows).
+#[derive(Debug, Clone, Default)]
+pub struct Sampling {
+    pub surface: SurfaceMap,
+    pub glass: SurfaceMap,
 }
 
 pub type SurfaceMap = HashMap<UVec3, CellColor>;
@@ -33,22 +87,24 @@ const DEFAULT_MATERIAL: Material = Material {
     texture: None,
 };
 
-fn merge(mut a: SurfaceMap, mut b: SurfaceMap) -> SurfaceMap {
+fn merge_maps(mut a: SurfaceMap, mut b: SurfaceMap) -> SurfaceMap {
     if a.len() < b.len() {
         std::mem::swap(&mut a, &mut b);
     }
     for (cell, c) in b {
-        let e = a.entry(cell).or_insert(CellColor {
-            sum: Vec3::ZERO,
-            n: 0,
-        });
-        e.sum += c.sum;
-        e.n += c.n;
+        a.entry(cell).or_default().absorb(c);
     }
     a
 }
 
-fn sample_triangle(mesh: &Mesh, t: usize, dims: UVec3, out: &mut SurfaceMap) {
+fn merge(a: Sampling, b: Sampling) -> Sampling {
+    Sampling {
+        surface: merge_maps(a.surface, b.surface),
+        glass: merge_maps(a.glass, b.glass),
+    }
+}
+
+fn sample_triangle(mesh: &Mesh, t: usize, dims: UVec3, out: &mut Sampling) {
     let tri = mesh.triangles[t];
     let idx = tri.map(|i| i as usize);
     let (Some(&a), Some(&b), Some(&c)) = (
@@ -61,9 +117,11 @@ fn sample_triangle(mesh: &Mesh, t: usize, dims: UVec3, out: &mut SurfaceMap) {
     if !(a.is_finite() && b.is_finite() && c.is_finite()) {
         return;
     }
-    if (b - a).cross(c - a).length() * 0.5 < MIN_AREA {
+    let normal = (b - a).cross(c - a);
+    if normal.length() * 0.5 < MIN_AREA {
         return;
     }
+    let normal = normal.normalize();
     let material = mesh
         .tri_material
         .get(t)
@@ -98,16 +156,18 @@ fn sample_triangle(mesh: &Mesh, t: usize, dims: UVec3, out: &mut SurfaceMap) {
                     rgba[k] * (vc[0][k] * wa + vc[1][k] * wb + vc[2][k] * wc)
                 });
             }
+            let cell = p.floor().clamp(Vec3::ZERO, max_cell).as_uvec3();
+            let rgb = Vec3::new(rgba[0], rgba[1], rgba[2]);
             if rgba[3] < ALPHA_CUTOFF {
+                if rgba[3] >= GLASS_MIN_ALPHA {
+                    out.glass.entry(cell).or_default().add(rgb, p, cell, normal);
+                }
                 continue;
             }
-            let cell = p.floor().clamp(Vec3::ZERO, max_cell).as_uvec3();
-            let e = out.entry(cell).or_insert(CellColor {
-                sum: Vec3::ZERO,
-                n: 0,
-            });
-            e.sum += Vec3::new(rgba[0], rgba[1], rgba[2]);
-            e.n += 1;
+            out.surface
+                .entry(cell)
+                .or_default()
+                .add(rgb, p, cell, normal);
         }
     }
 }
@@ -121,16 +181,22 @@ pub fn sample_surface(mesh: &Mesh, dims: UVec3) -> SurfaceMap {
 
 /// [`sample_surface`] that stops with `Cancelled` when `report` asks to.
 pub fn sample_surface_with(mesh: &Mesh, dims: UVec3, report: &dyn Report) -> Result<SurfaceMap> {
+    Ok(sample_with_glass(mesh, dims, report)?.surface)
+}
+
+/// [`sample_surface_with`] that also keeps the translucent cells (alpha from
+/// 0.1 to 0.5, which the surface drops).
+pub fn sample_with_glass(mesh: &Mesh, dims: UVec3, report: &dyn Report) -> Result<Sampling> {
     (0..mesh.triangles.len())
         .into_par_iter()
-        .try_fold(SurfaceMap::new, |mut map, t| {
+        .try_fold(Sampling::default, |mut map, t| {
             if t % CANCEL_EVERY == 0 && report.is_cancelled() {
                 return Err(CanteraError::Cancelled);
             }
             sample_triangle(mesh, t, dims, &mut map);
             Ok(map)
         })
-        .try_reduce(SurfaceMap::new, |a, b| Ok(merge(a, b)))
+        .try_reduce(Sampling::default, |a, b| Ok(merge(a, b)))
 }
 
 #[cfg(test)]
