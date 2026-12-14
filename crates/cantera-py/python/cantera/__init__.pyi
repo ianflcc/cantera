@@ -469,6 +469,25 @@ class World:
         included). See ``Polygon``."""
     def line(self, a: Coord, b: Coord, pattern: PatternLike) -> None:
         """A straight line of blocks from ``a`` to ``b``, both included."""
+    def weather(
+        self,
+        region: Optional[RegionLike] = None,
+        snow_above: Optional[int] = None,
+        moss_near_water: Optional[int] = None,
+        wear: float = 0.0,
+        seed: int = 0,
+    ) -> int:
+        """Weathers ``region`` (default: the whole build) by exposure and returns
+        how many blocks changed or were added. ``snow_above=y`` lays snow on the
+        tops the sky sees at ``y`` or higher (never under an overhang);
+        ``moss_near_water=n`` turns stone bricks and cobblestone (and their
+        stairs, slabs and walls) within ``n`` blocks (at most 32) of water mossy;
+        ``wear`` (0 to 1) is the chance that an exposed edge of stone, deepslate,
+        nether or blackstone bricks cracks. The same ``seed`` gives the same
+        result. Each block changes at most once.
+
+        >>> w.weather(snow_above=80, moss_near_water=6, wear=0.15, seed=3)
+        """
     def dome(self, center: Coord, radius: float, pattern: PatternLike, hollow: bool = False) -> None:
         """The upper half (``y >= center.y``) of a ball of ``radius`` blocks.
         ``hollow=True`` keeps a one-block shell, open below.

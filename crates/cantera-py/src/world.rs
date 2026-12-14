@@ -339,6 +339,56 @@ impl PyWorld {
         Ok(())
     }
 
+    /// Weathers `region` (default: the whole build) by exposure and returns
+    /// how many blocks it changed or added. `snow_above=y` lays snow on the
+    /// tops the sky sees at `y` or higher; `moss_near_water=n` turns stone
+    /// bricks and cobblestone within `n` blocks (at most 32) of water mossy;
+    /// `wear` (0 to 1) is the chance that an exposed edge of stone, deepslate,
+    /// nether or blackstone bricks cracks. The same `seed` gives the same
+    /// result.
+    #[pyo3(signature = (region=None, snow_above=None, moss_near_water=None, wear=0.0, seed=0))]
+    fn weather(
+        &mut self,
+        py: Python<'_>,
+        region: Option<&Bound<'_, PyAny>>,
+        snow_above: Option<i32>,
+        moss_near_water: Option<i64>,
+        wear: f64,
+        seed: u64,
+    ) -> PyResult<u64> {
+        const CALL: &str = "World.weather";
+        if !(0.0..=1.0).contains(&wear) {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}: wear must be between 0 and 1, got {wear}"
+            )));
+        }
+        let moss = match moss_near_water {
+            Some(n) if !(0..=i64::from(cantera_world::MAX_MOSS_RADIUS)).contains(&n) => {
+                return Err(PyValueError::new_err(format!(
+                    "{CALL}: moss_near_water must be between 0 and {}, got {n}",
+                    cantera_world::MAX_MOSS_RADIUS
+                )))
+            }
+            other => other.map(|n| n as u32),
+        };
+        let region = match region.filter(|r| !r.is_none()) {
+            Some(r) => to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?,
+            None => match self.inner.bounds() {
+                Some(b) => b,
+                None => return Ok(0),
+            },
+        };
+        too_big(&Cuboid(region), CALL)?;
+        let opts = cantera_world::WeatherOpts {
+            snow_above,
+            moss_near_water: moss,
+            wear,
+            seed,
+        };
+        let inner = &mut self.inner;
+        Ok(py.detach(|| inner.weather(region, &opts)))
+    }
+
     /// A half ball: the upper half (`y >= center.y`) of a ball of `radius`
     /// blocks. `hollow=True` keeps a shell one block thick, open below.
     #[pyo3(signature = (center, radius, pattern, hollow=false))]

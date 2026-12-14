@@ -76,6 +76,14 @@ height (`rise=0` is a lintel). `w.dome(center, radius, pattern, hollow=False)`,
 bridges, walls, roots) do the work in Rust; never loop over blocks to build them.
 See `examples/mirador.py`.
 
+## Weathering
+
+`w.weather(region=None, snow_above=None, moss_near_water=None, wear=0.0, seed=0)`
+ages a finished build in one parallel pass: snow on sky-facing tops from a height up,
+mossy bricks near water, cracked bricks on exposed edges. It returns how many blocks it
+changed; the same seed gives the same result. Do it last (after `connect()`), never with
+a loop over blocks.
+
 ## Rules that make builds good the first time
 
 - **No loops over blocks.** One `box`, `sphere`, `cylinder`, `polygon`, `fill`,

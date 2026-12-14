@@ -42,6 +42,7 @@ mod section;
 mod shape;
 mod template;
 mod terrain;
+mod weather;
 mod world;
 
 pub use anvil::{WorldOptions, WorldSummary, MAX_Y, MIN_Y};
@@ -65,4 +66,5 @@ pub use pattern::{mix, Pattern};
 pub use shape::{dome, Axis, Coverage, Cuboid, Cylinder, Ellipsoid, Prism, Shape, Torus};
 pub use template::{PasteMode, Template};
 pub use terrain::{poisson, skip_set, Columns, Layer, NO_HEIGHT};
+pub use weather::{WeatherOpts, MAX_MOSS_RADIUS};
 pub use world::{SectionKind, World};

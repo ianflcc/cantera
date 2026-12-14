@@ -130,7 +130,11 @@ pub fn find_path(
                     continue;
                 }
                 let diagonal = dx != 0 && dz != 0;
-                let run = if diagonal { std::f64::consts::SQRT_2 } else { 1.0 };
+                let run = if diagonal {
+                    std::f64::consts::SQRT_2
+                } else {
+                    1.0
+                };
                 let allowed = (rules.max_slope * run + 1e-9).floor() as i32;
                 let wet = is_water(next);
                 let top = if wet { 1 } else { cut_levels };
