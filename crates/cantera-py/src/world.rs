@@ -27,6 +27,7 @@ const MAX_SECTIONS: u64 = 4_000_000;
 
 /// Environment variables set by `cantera run`.
 const ENV_OUTPUT: &str = "CANTERA_OUTPUT";
+const ENV_MATERIALS: &str = "CANTERA_MATERIALS";
 const ENV_OUTPUT_FORMAT: &str = "CANTERA_OUTPUT_FORMAT";
 const ENV_SPLIT_SIZE: &str = "CANTERA_SPLIT_SIZE";
 const ENV_Y_OFFSET: &str = "CANTERA_Y_OFFSET";
@@ -1397,12 +1398,30 @@ impl PyWorld {
         Ok(counts.iter().find(|(b, _)| *b == id).map_or(0, |(_, n)| *n))
     }
 
-    /// The bill of materials: `[(name, count), ...]`, most used first.
-    fn materials(&self, py: Python<'_>) -> Vec<(String, u64)> {
-        py.detach(|| self.inner.counts())
+    /// The bill of materials: `[(name, count), ...]`, most used first. With
+    /// `format` (`"text"`, `"md"` or `"csv"`) it is a string instead, with
+    /// stacks and shulker boxes when `stacks` is true (the default); blocks
+    /// fold into the items they cost, states dropped.
+    #[pyo3(signature = (format=None, stacks=true))]
+    fn materials(&self, py: Python<'_>, format: Option<&str>, stacks: bool) -> PyResult<Py<PyAny>> {
+        let counts: Vec<(String, u64)> = py
+            .detach(|| self.inner.counts())
             .into_iter()
             .map(|(b, n)| (b.name().to_string(), n))
-            .collect()
+            .collect();
+        match format {
+            None => Ok(counts.into_pyobject(py)?.into_any().unbind()),
+            Some(f) => {
+                let fmt = cantera_core::materials::MaterialsFormat::parse(f).ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "World.materials(format): expected \"text\", \"md\" or \"csv\", got {f:?}"
+                    ))
+                })?;
+                let lines = cantera_core::materials::shulker_summary(&counts);
+                let text = cantera_core::materials::render(&lines, fmt, stacks);
+                Ok(text.into_pyobject(py)?.into_any().unbind())
+            }
+        }
     }
 
     /// Size and memory of the build.
@@ -1473,14 +1492,17 @@ impl PyWorld {
                 .map(|(b, n)| (b.name().to_string(), n))
                 .collect();
             crate::gui::show(slf.clone().unbind());
-            return Ok(PySaveSummary {
-                path: GUI_PATH.into(),
-                region: PyBox(bounds),
-                blocks: counts.iter().map(|(_, n)| n).sum(),
-                counts,
-                warnings: Vec::new(),
-                version: mc.name,
-            });
+            return with_materials(
+                implicit_env,
+                PySaveSummary {
+                    path: GUI_PATH.into(),
+                    region: PyBox(bounds),
+                    blocks: counts.iter().map(|(_, n)| n).sum(),
+                    counts,
+                    warnings: Vec::new(),
+                    version: mc.name,
+                },
+            );
         }
         if implicit_env {
             let fmt = std::env::var(ENV_OUTPUT_FORMAT).unwrap_or_default();
@@ -1531,14 +1553,17 @@ impl PyWorld {
                         1,
                     )?;
                 }
-                return Ok(PySaveSummary {
-                    path: summary.folder.display().to_string(),
-                    region: PyBox(bounds),
-                    blocks: summary.blocks,
-                    counts,
-                    warnings,
-                    version: mc.name,
-                });
+                return with_materials(
+                    implicit_env,
+                    PySaveSummary {
+                        path: summary.folder.display().to_string(),
+                        region: PyBox(bounds),
+                        blocks: summary.blocks,
+                        counts,
+                        warnings,
+                        version: mc.name,
+                    },
+                );
             } else if fmt == "parts" {
                 let side: u32 = std::env::var(ENV_SPLIT_SIZE)
                     .ok()
@@ -1573,14 +1598,17 @@ impl PyWorld {
                     .map_err(|e| from_core(&format!("{CALL}({})", path.display()), e))?;
                 let warnings: Vec<String> =
                     report.warnings().iter().map(|w| w.to_string()).collect();
-                return Ok(PySaveSummary {
-                    path: summary.dir.display().to_string(),
-                    region: PyBox(bounds),
-                    blocks: summary.total_blocks,
-                    counts,
-                    warnings,
-                    version: mc.name,
-                });
+                return with_materials(
+                    implicit_env,
+                    PySaveSummary {
+                        path: summary.dir.display().to_string(),
+                        region: PyBox(bounds),
+                        blocks: summary.total_blocks,
+                        counts,
+                        warnings,
+                        version: mc.name,
+                    },
+                );
             }
         }
         let report = CollectReport::default();
@@ -1596,14 +1624,17 @@ impl PyWorld {
                 1,
             )?;
         }
-        Ok(PySaveSummary {
-            path: path.display().to_string(),
-            region: PyBox(summary.region),
-            blocks: summary.total_blocks,
-            counts: summary.counts,
-            warnings,
-            version: mc.name,
-        })
+        with_materials(
+            implicit_env,
+            PySaveSummary {
+                path: path.display().to_string(),
+                region: PyBox(summary.region),
+                blocks: summary.total_blocks,
+                counts: summary.counts,
+                warnings,
+                version: mc.name,
+            },
+        )
     }
 
     /// Writes the build directly into a Minecraft Java 1.18+ world folder
@@ -1959,4 +1990,16 @@ fn highlight_markers(
         markers.extend(issue.marker());
     }
     Ok(markers)
+}
+
+/// A bare `save()` under `cantera run --materials FILE` also writes the
+/// materials list of what it saved.
+fn with_materials(implicit: bool, summary: PySaveSummary) -> PyResult<PySaveSummary> {
+    if implicit {
+        if let Some(path) = std::env::var_os(ENV_MATERIALS).filter(|v| !v.is_empty()) {
+            cantera_core::materials::write_file(&summary.counts, std::path::Path::new(&path))
+                .map_err(|e| from_core("World.save(materials)", e))?;
+        }
+    }
+    Ok(summary)
 }

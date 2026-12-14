@@ -182,6 +182,9 @@ struct ConvertArgs {
     /// How to treat translucent texture pixels: drop them, or make stained glass
     #[arg(long, value_enum, default_value = "cutout")]
     alpha: AlphaArg,
+    /// Also write the materials list (items, stacks, shulker boxes) to a .csv, .md or .txt file
+    #[arg(long, value_name = "FILE")]
+    materials: Option<PathBuf>,
     /// Overwrite the output file if it exists
     #[arg(long)]
     force: bool,
@@ -330,6 +333,11 @@ fn convert(args: ConvertArgs) -> Result<()> {
     report.finish();
     let summary = result.with_context(|| format!("could not convert {}", args.input.display()))?;
     summary::print(&args.output, &summary);
+    if let Some(path) = &args.materials {
+        cantera_core::materials::write_file(&summary.counts, path)
+            .with_context(|| format!("could not write {}", path.display()))?;
+        println!("  materials list: {}", path.display());
+    }
     Ok(())
 }
 

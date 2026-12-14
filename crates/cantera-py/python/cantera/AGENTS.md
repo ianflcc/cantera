@@ -79,6 +79,7 @@ See `examples/mirador.py`.
 ## Weathering
 
 `w.sign(pos, lines, block="oak_sign[rotation=0]", glow=False, color="black")` (at most 4 lines of 15 chars; `block` must be a sign), `w.chest(pos, items, facing="north")`, `w.barrel(pos, items)` (`items` = `(item, count)` or `(item, count, slot)`), `w.banner(pos, color, patterns, rotation=0)`: block entities; they follow `copy`/`paste`, are saved in `.schem`/`.litematic`/world folders, and vanish when another block replaces theirs. `w.entity_count()`.
+`w.materials()` lists blocks and counts; `w.materials("md" | "csv" | "text")` is the Survival shopping list with stacks and shulker boxes (`cantera run script.py --materials list.csv` writes it for you).
 `w.weather(region=None, snow_above=None, moss_near_water=None, wear=0.0, seed=0)`
 ages a finished build in one parallel pass: snow on sky-facing tops from a height up,
 mossy bricks near water, cracked bricks on exposed edges. It returns how many blocks it

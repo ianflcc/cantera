@@ -46,6 +46,17 @@ impl CellColor {
         v.normalize_or_zero()
     }
 
+    /// How much the samples' normals agree: 1 for one flat triangle, about
+    /// 0.7 where two faces at a right angle meet in the cell.
+    pub fn coherence(&self) -> f32 {
+        let v = Vec3::new(
+            self.nsum[0] as f32,
+            self.nsum[1] as f32,
+            self.nsum[2] as f32,
+        );
+        v.length() / (self.n.max(1) as f32 * NORMAL_ONE)
+    }
+
     /// The fraction of the cell's 8 half-cells the surface passes through.
     pub fn fill(&self) -> f32 {
         self.sub.count_ones() as f32 / 8.0

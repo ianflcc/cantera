@@ -39,6 +39,9 @@ pub struct RunArgs {
     /// virtualenv, then python3 / python / py]
     #[arg(long)]
     python: Option<PathBuf>,
+    /// Also write the materials list of what the script saves to a .csv, .md or .txt file
+    #[arg(long, value_name = "FILE")]
+    materials: Option<PathBuf>,
     /// Overwrite the output file if it exists
     #[arg(long)]
     force: bool,
@@ -86,6 +89,10 @@ pub fn run(args: RunArgs) -> Result<()> {
     if let Some(v) = &args.mc_version {
         version::find(v)?;
     }
+    if let Some(m) = &args.materials {
+        // Fail now, not after a long script.
+        cantera_core::materials::MaterialsFormat::from_path(m)?;
+    }
     let python = find_python(args.python).map_err(anyhow::Error::msg)?;
     let mut cmd = python.command();
     cmd.args(["-m", "cantera._run"])
@@ -119,6 +126,12 @@ pub fn run(args: RunArgs) -> Result<()> {
     }
     if let Some(v) = &args.mc_version {
         cmd.env("CANTERA_MC_VERSION", v);
+    }
+    if let Some(m) = &args.materials {
+        let abs = std::path::absolute(m).unwrap_or_else(|_| m.clone());
+        cmd.env("CANTERA_MATERIALS", abs);
+    } else {
+        cmd.env_remove("CANTERA_MATERIALS");
     }
     cmd.env("PYTHONUNBUFFERED", "1");
     // A script that prints a non-ASCII character must not die on a Windows

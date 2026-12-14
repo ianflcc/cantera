@@ -780,8 +780,22 @@ class World:
         over this world, so ``cantera run`` builds what the GUI shows. Later
         entries win. Returns the block names the file uses that are not blocks;
         those entries are skipped."""
-    def materials(self) -> List[Tuple[str, int]]:
-        """The bill of materials: ``[(name, count), ...]``, most used first."""
+    @overload
+    def materials(self) -> List[Tuple[str, int]]: ...
+    @overload
+    def materials(self, format: str, stacks: bool = True) -> str: ...
+    def materials(self, format=None, stacks=True):
+        """The bill of materials: ``[(name, count), ...]``, most used first.
+
+        With ``format`` (``"text"``, ``"md"`` or ``"csv"``) it is a string
+        instead: blocks fold into the items they cost (states dropped, door
+        halves and bed heads counted once, double slabs twice), and with
+        ``stacks=True`` each line also gives its stacks and shulker boxes
+        (27 stacks each; signs and banners stack to 16, beds to 1). Empty
+        builds give just the header.
+
+        >>> print(w.materials("md"))
+        """
     def stats(self) -> Stats:
         """Size and memory of the build."""
     def save(self, path: Union[str, PathLike[str], None] = None, version: Optional[str] = None, region: Optional[RegionLike] = None) -> SaveSummary:

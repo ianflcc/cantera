@@ -15,6 +15,7 @@ pub mod grid;
 pub mod import;
 pub mod load;
 pub mod matching;
+pub mod materials;
 pub mod mesh;
 pub mod pipeline;
 pub mod python;

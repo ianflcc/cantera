@@ -19,6 +19,8 @@ const UPPER: u8 = 0xCC;
 /// the vertical, and to have a clear horizontal direction.
 const TILT: std::ops::RangeInclusive<f32> = 0.30..=0.95;
 const MIN_HORIZONTAL: f32 = 0.30;
+/// Below this the cell holds an edge or corner between faces, not a slope.
+const MIN_COHERENCE: f32 = 0.9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Facing {
@@ -98,7 +100,7 @@ pub fn choose_shape(cell: &CellColor, nb: &Neighbors) -> CellShape {
         return CellShape::SlabTop;
     }
     let mut n = cell.normal();
-    if n == Vec3::ZERO {
+    if n == Vec3::ZERO || cell.coherence() < MIN_COHERENCE {
         return CellShape::Full;
     }
     // Windings differ between models: the outside is the side with air.
@@ -355,6 +357,11 @@ mod tests {
         );
         // Too steep or too flat stays a full block.
         assert_eq!(shape(&cell(0x99, [-0.99, 0.1, 0.0])), CellShape::Full);
+        // An edge between two faces is not a slope: the normals disagree.
+        let mut edge = cell(0x99, [-0.7, 0.7, 0.0]);
+        edge.nsum = [-(1 << 20) * 2, (1 << 20) * 2, 0];
+        assert!(edge.coherence() < 0.8);
+        assert_eq!(shape(&edge), CellShape::Full);
         assert_eq!(shape(&cell(0x99, [-0.1, 0.99, 0.0])), CellShape::Full);
     }
 
