@@ -82,6 +82,4 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
   Suavizar degradados de color en estatuas, terrenos y texturas grandes evitando bandas planas cuando la paleta es reducida.
 - [x] **Soporte básico de *Block Entities* comunes** (hecho: `w.sign/chest/barrel/banner`, guardadas en `World`, copiadas/pegadas con `Template`, escritas en `.schem`, `.litematic` y carpetas de mundo; pendiente: la GUI sigue avisando al convertir schematics con entidades)
   La *preservación* al importar/exportar schematics ya está hecha (sección 1.C). Pendiente: *crear* carteles con texto (`w.sign(pos, lines)`), contenedores (`chest`, `barrel`) y estandartes desde Python, guardarlos en `World` y conservarlos al editar en la GUI.
-- [ ] **Más formatos y utilidades de Survival**
-  - Resumen de materiales expresado también en **Shulker Boxes** (`1728` bloques) y exportación de checklist a `.csv` / `.md`.
-  - Exportación a `.mcstructure` (Minecraft Bedrock) y estructuras `.nbt` vanilla auto-particionadas en bloques de `48×48×48`.
+- [x] **Más formatos y utilidades de Survival** (hecho: `w.materials("md"|"csv"|"text")` y `--materials lista.csv|.md|.txt` con stacks y Shulker Boxes de 27 stacks; `w.save("x.mcstructure")` para Bedrock; `w.save_nbt_parts(carpeta)` con estructuras `.nbt` vanilla de hasta `48³`; opciones en el menú Export de la GUI; pendiente: la tabla Bedrock cubre bloques simples, escaleras/losas/troncos de madera y unos pocos renombrados, el resto sale como aire con aviso)

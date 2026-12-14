@@ -1460,6 +1460,24 @@ impl CanteraApp {
                 {
                     self.export_parts_dialog();
                 }
+                if ui
+                    .add_enabled(
+                        can_export,
+                        egui::Button::new(ic(icon::CUBE, s.export_nbt_parts)),
+                    )
+                    .clicked()
+                {
+                    self.export_nbt_parts_dialog();
+                }
+                if ui
+                    .add_enabled(
+                        can_export,
+                        egui::Button::new(ic(icon::FLOPPY_DISK, s.export_materials)),
+                    )
+                    .clicked()
+                {
+                    self.export_materials_dialog();
+                }
                 ui.separator();
                 if ui.button(ic(icon::GEAR, s.settings)).clicked() {
                     self.show_settings = true;
@@ -1533,6 +1551,7 @@ impl CanteraApp {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("Sponge schematic (WorldEdit)", &["schem"])
             .add_filter("Litematica", &["litematic"])
+            .add_filter("Minecraft Bedrock structure", &["mcstructure"])
             .set_file_name(format!("{stem}.schem"));
         if let Some(dir) = &self.last_dir {
             dialog = dialog.set_directory(dir);
@@ -1627,6 +1646,56 @@ impl CanteraApp {
                 Err(e) => self.project.error = error_message(&e),
             }
         }
+    }
+
+    fn export_nbt_parts_dialog(&mut self) {
+        let stem = self.project_stem();
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            self.last_dir = Some(folder.clone());
+            match self.project.export_nbt_parts_job(folder, stem) {
+                Ok(job) => {
+                    self.export_gen = self.worker.submit(job);
+                    self.exporting = true;
+                    self.progress = None;
+                }
+                Err(e) => self.project.error = error_message(&e),
+            }
+        }
+    }
+
+    fn export_materials_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .add_filter("Markdown", &["md"])
+            .add_filter("Text", &["txt"])
+            .set_file_name(format!("{}-materials.csv", self.project_stem()));
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.save_file() {
+            self.remember_dir(&path);
+            match self.project.export_materials_job(path) {
+                Ok(job) => {
+                    self.export_gen = self.worker.submit(job);
+                    self.exporting = true;
+                    self.progress = None;
+                }
+                Err(e) => self.project.error = error_message(&e),
+            }
+        }
+    }
+
+    fn project_stem(&self) -> String {
+        self.project
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "cantera".into())
     }
 
     fn undo(&mut self) {

@@ -61,7 +61,7 @@ pub use entities::{
     banner, container, from_file as entity_from_file, sign, Nbt, CONTAINER_SLOTS, DYES,
     MAX_SIGN_LINE,
 };
-pub use export::{write_litematic, write_schem, PartInfo, PartsSummary, SaveSummary};
+pub use export::{write_litematic, write_schem, PartInfo, PartsSummary, SaveSummary, NBT_TILE_MAX};
 pub use geom::IBox;
 pub use glam::{DVec3, IVec2, IVec3, UVec3};
 pub use inspect::{SliceAxis, MAX_SLICE_SIDE};

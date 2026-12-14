@@ -6,6 +6,17 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## Survival utilities (2026-12-13)
+
+- `w.materials("md" | "csv" | "text", stacks=True)` and
+  `cantera convert|run --materials list.csv`: the shopping list in items,
+  stacks and shulker boxes (27 stacks each; signs and banners stack to 16,
+  beds to 1).
+- `w.save("x.mcstructure")` writes a Bedrock structure; blocks without a
+  Bedrock twin become air and are named in a warning.
+- `w.save_nbt_parts(folder, tile=48)` writes vanilla `.nbt` structures of at
+  most 48 blocks per side. The desktop app's File menu has all three.
+
 ## 1.0.0 (2026-12-13)
 
 First official release: the CLI, the desktop app and the Python API share

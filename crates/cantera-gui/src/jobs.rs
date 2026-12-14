@@ -72,6 +72,22 @@ pub enum Job {
         max_size: UVec3,
         revision: u64,
     },
+    /// Splits a snapshot of the edited world into vanilla structure `.nbt`
+    /// tiles (at most 48 per side) inside `dir`.
+    ExportNbtParts {
+        world: World,
+        mc: &'static McVersion,
+        dir: PathBuf,
+        name: String,
+        revision: u64,
+    },
+    /// Writes the shopping list (stacks and shulker boxes) of a snapshot to a
+    /// `.csv`, `.md` or `.txt` file.
+    ExportMaterials {
+        world: World,
+        path: PathBuf,
+        revision: u64,
+    },
     /// Writes a selection cut out of the edited world as a reusable
     /// `.litematic` or `.schem` (the format comes from the extension).
     SaveTemplate {
@@ -96,6 +112,8 @@ impl Job {
             Job::Export { .. }
             | Job::ExportWorld { .. }
             | Job::ExportParts { .. }
+            | Job::ExportNbtParts { .. }
+            | Job::ExportMaterials { .. }
             | Job::SaveTemplate { .. } => 3,
             Job::SaveProject { .. } => 4,
         }
@@ -318,7 +336,15 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             revision,
         } => {
             report.progress(Stage::Export, 0, 1);
-            world.save(&path, mc, None, report)?;
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("mcstructure"))
+            {
+                world.save_mcstructure(&path, None, report)?;
+            } else {
+                world.save(&path, mc, None, report)?;
+            }
             report.progress(Stage::Export, 1, 1);
             Ok(Output::Exported { path, revision })
         }
@@ -348,6 +374,32 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 path: dir,
                 revision,
             })
+        }
+        Job::ExportNbtParts {
+            world,
+            mc,
+            dir,
+            name,
+            revision,
+        } => {
+            world.save_nbt_parts(&dir, &name, mc, cantera_world::NBT_TILE_MAX, None, report)?;
+            Ok(Output::Exported {
+                path: dir,
+                revision,
+            })
+        }
+        Job::ExportMaterials {
+            world,
+            path,
+            revision,
+        } => {
+            let counts: Vec<(String, u64)> = world
+                .counts()
+                .into_iter()
+                .map(|(b, n)| (b.name().to_string(), n))
+                .collect();
+            cantera_core::materials::write_file(&counts, &path)?;
+            Ok(Output::Exported { path, revision })
         }
         Job::SaveTemplate { template, mc, path } => {
             report.progress(Stage::Export, 0, 1);
@@ -708,6 +760,49 @@ mod tests {
             _ => panic!("expected an export"),
         }
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn export_jobs_write_mcstructure_nbt_tiles_and_materials() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Worker::spawn(Box::new(|| {}));
+        let mut world = World::new();
+        for x in 0..3 {
+            world.set(
+                cantera_world::IVec3::new(x, 0, 0),
+                cantera_world::BlockId::parse("minecraft:stone").unwrap(),
+            );
+        }
+        let mc = cantera_core::version::find("1.21.4").unwrap();
+        let bedrock = dir.path().join("a.mcstructure");
+        w.submit(Job::Export {
+            world: world.clone(),
+            mc,
+            path: bedrock.clone(),
+            revision: 1,
+        });
+        assert!(matches!(done(&mut w).1.unwrap(), Output::Exported { .. }));
+        assert_eq!(std::fs::read(&bedrock).unwrap()[..3], [10, 0, 0]);
+        let tiles = dir.path().join("tiles");
+        w.submit(Job::ExportNbtParts {
+            world: world.clone(),
+            mc,
+            dir: tiles.clone(),
+            name: "t".into(),
+            revision: 2,
+        });
+        assert!(matches!(done(&mut w).1.unwrap(), Output::Exported { .. }));
+        assert!(tiles.join("t_0_0_0.nbt").exists());
+        let list = dir.path().join("list.csv");
+        w.submit(Job::ExportMaterials {
+            world,
+            path: list.clone(),
+            revision: 3,
+        });
+        assert!(matches!(done(&mut w).1.unwrap(), Output::Exported { .. }));
+        assert!(std::fs::read_to_string(list)
+            .unwrap()
+            .contains("stone,3,64,1,"));
     }
 
     #[test]
