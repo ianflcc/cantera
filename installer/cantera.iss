@@ -59,3 +59,23 @@ begin
   end;
   Result := Pos(';' + Uppercase(Dir) + ';', ';' + Uppercase(Paths) + ';') = 0;
 end;
+
+{ Takes the install folder back out of the user's PATH, so uninstalling leaves
+  nothing behind. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Paths, Entry: string;
+  P: Integer;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    exit;
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Paths) then
+    exit;
+  Entry := ';' + ExpandConstant('{app}');
+  P := Pos(Uppercase(Entry), Uppercase(Paths));
+  if P > 0 then
+  begin
+    Delete(Paths, P, Length(Entry));
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Paths);
+  end;
+end;
