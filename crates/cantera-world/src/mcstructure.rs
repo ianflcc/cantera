@@ -161,6 +161,10 @@ pub struct McstructureSummary {
     pub unmapped: Vec<(String, u64)>,
 }
 
+/// Most cells one file may span: the index lists are held in memory and a
+/// structure block loads far less than this anyway.
+const MAX_CELLS: u64 = 32_000_000;
+
 /// Block version tag Bedrock stores with each palette entry.
 const BLOCK_VERSION: i32 = 18_090_528;
 
@@ -180,10 +184,10 @@ impl World {
         };
         let size = region.size();
         let cells = u64::from(size.x) * u64::from(size.y) * u64::from(size.z);
-        if cells > i32::MAX as u64 {
+        if cells > MAX_CELLS {
             return Err(CanteraError::TooLarge {
                 cells,
-                limit: i32::MAX as u64,
+                limit: MAX_CELLS,
             });
         }
         let mut palette: Vec<Bedrock> = vec![plain("air")];
@@ -368,6 +372,21 @@ mod tests {
         );
         assert!(to_bedrock("minecraft:cake").is_none());
         assert!(to_bedrock("minecraft:oak_stairs[facing=up]").is_none());
+    }
+
+    #[test]
+    fn a_sparse_build_spanning_too_many_cells_is_refused_not_allocated() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = World::new();
+        w.set(IVec3::new(0, 0, 0), block("stone"));
+        w.set(IVec3::new(400, 100, 1000), block("stone"));
+        let e = w.save_mcstructure(
+            &dir.path().join("a.mcstructure"),
+            None,
+            &cantera_core::NoReport,
+        );
+        assert!(matches!(e, Err(CanteraError::TooLarge { .. })), "{e:?}");
+        assert!(!dir.path().join("a.mcstructure").exists());
     }
 
     #[test]
