@@ -8,7 +8,7 @@ use std::io::{self, Write};
 pub(crate) const TAG_END: u8 = 0;
 const TAG_BYTE: u8 = 1;
 const TAG_SHORT: u8 = 2;
-const TAG_INT: u8 = 3;
+pub(crate) const TAG_INT: u8 = 3;
 const TAG_LONG: u8 = 4;
 const TAG_FLOAT: u8 = 5;
 const TAG_DOUBLE: u8 = 6;
@@ -180,6 +180,15 @@ impl<W: Write> NbtWriter<W> {
         self.header(TAG_LIST, name)?;
         self.w.write_all(&[elem_tag])?;
         self.w.write_all(&len.to_be_bytes())
+    }
+
+    /// A list of ints, such as `pos` or `size` of a vanilla structure.
+    pub(crate) fn int_list(&mut self, name: &str, v: &[i32]) -> io::Result<()> {
+        self.begin_list(name, TAG_INT, v.len() as i32)?;
+        for x in v {
+            self.w.write_all(&x.to_be_bytes())?;
+        }
+        Ok(())
     }
 
     /// A whole value as an element of a list of its own type.

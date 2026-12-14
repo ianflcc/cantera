@@ -313,6 +313,97 @@ impl Packer {
     }
 }
 
+/// Largest side of a vanilla structure block's area.
+pub const NBT_TILE_MAX: u32 = 48;
+
+/// `region` cut into tiles of at most `max` blocks per axis: `(ix, iy, iz,
+/// box)`, y outermost.
+fn tiles_of(region: &IBox, max: UVec3) -> Vec<(u32, u32, u32, IBox)> {
+    let size = region.size();
+    let (nx, ny, nz) = (
+        size.x.div_ceil(max.x),
+        size.y.div_ceil(max.y),
+        size.z.div_ceil(max.z),
+    );
+    let mut tiles = Vec::new();
+    for iy in 0..ny {
+        let y0 = region.min.y + (iy * max.y) as i32;
+        let y1 = (y0 + max.y as i32 - 1).min(region.max.y);
+        for iz in 0..nz {
+            let z0 = region.min.z + (iz * max.z) as i32;
+            let z1 = (z0 + max.z as i32 - 1).min(region.max.z);
+            for ix in 0..nx {
+                let x0 = region.min.x + (ix * max.x) as i32;
+                let x1 = (x0 + max.x as i32 - 1).min(region.max.x);
+                tiles.push((
+                    ix,
+                    iy,
+                    iz,
+                    IBox::new(IVec3::new(x0, y0, z0), IVec3::new(x1, y1, z1)),
+                ));
+            }
+        }
+    }
+    tiles
+}
+
+/// One tile as a vanilla structure (`size`, `palette`, `blocks`), the format
+/// structure blocks and datapacks load. Air is left out of `blocks`.
+fn nbt_structure_body(
+    w: &World,
+    region: &IBox,
+    scan: &Scan,
+    data_version: i32,
+    out: impl Write,
+    report: &dyn Report,
+) -> Result<()> {
+    let size = region.size();
+    let mut nbt = NbtWriter::new(ParGzWriter::new(out));
+    nbt.begin_root("")?;
+    nbt.int("DataVersion", data_version)?;
+    nbt.int_list("size", &[size.x as i32, size.y as i32, size.z as i32])?;
+    nbt.begin_list("palette", TAG_COMPOUND, scan.palette.len() as i32 - 1)?;
+    for b in &scan.palette[1..] {
+        let id = b.name();
+        nbt.begin_list_compound()?;
+        nbt.string("Name", base_id(&id))?;
+        let props = properties(&id);
+        if !props.is_empty() {
+            nbt.begin_compound("Properties")?;
+            for (k, v) in &props {
+                nbt.string(k, v)?;
+            }
+            nbt.end_compound()?;
+        }
+        nbt.end_compound()?;
+    }
+    let tiles: FxHashMap<IVec3, &fastnbt::Value> = w.entities(Some(region)).into_iter().collect();
+    nbt.begin_list("blocks", TAG_COMPOUND, scan.filled() as i32)?;
+    let (width, min) = (size.x as usize, region.min);
+    let mut y = 0i32;
+    layers(w, region, scan, report, |layer| {
+        for (i, &v) in layer.iter().enumerate() {
+            if v == 0 {
+                continue;
+            }
+            let (x, z) = ((i % width) as i32, (i / width) as i32);
+            nbt.begin_list_compound()?;
+            nbt.int("state", i32::from(v) - 1)?;
+            nbt.int_list("pos", &[x, y, z])?;
+            if let Some(data) = tiles.get(&(min + IVec3::new(x, y, z))) {
+                nbt.value("nbt", data)?;
+            }
+            nbt.end_compound()?;
+        }
+        y += 1;
+        Ok(())
+    })?;
+    nbt.begin_list("entities", TAG_END, 0)?;
+    nbt.end_compound()?;
+    nbt.finish()?.finish()?;
+    Ok(())
+}
+
 fn litematic_body(
     w: &World,
     region: &IBox,
@@ -514,6 +605,81 @@ impl World {
         })
     }
 
+    /// Splits `region` (by default every block) into vanilla structure files
+    /// (`.nbt`, for structure blocks and datapacks) of at most `tile` blocks
+    /// per side (48 at most, the structure block's own limit), skipping
+    /// empty tiles. Files are named `<name>_<x>_<y>_<z>.nbt`.
+    pub fn save_nbt_parts(
+        &self,
+        dir: &Path,
+        name: &str,
+        mc: &McVersion,
+        tile: u32,
+        region: Option<IBox>,
+        report: &dyn Report,
+    ) -> Result<PartsSummary> {
+        if tile == 0 || tile > NBT_TILE_MAX {
+            return Err(CanteraError::InvalidArgument(format!(
+                "tile must be between 1 and {NBT_TILE_MAX} (a structure block cannot hold more), got {tile}"
+            )));
+        }
+        let region = match region {
+            Some(r) => r,
+            None => self.bounds().ok_or(CanteraError::EmptyWorld)?,
+        };
+        let tiles = tiles_of(&region, UVec3::splat(tile));
+        let clean_name = if name.is_empty() { "cantera" } else { name };
+        let total = tiles.len() as u64;
+        report.progress(Stage::Export, 0, total);
+        let mut dir_created = false;
+        let mut parts = Vec::new();
+        let mut total_blocks = 0u64;
+        for (idx, (ix, iy, iz, sub)) in tiles.into_iter().enumerate() {
+            if report.is_cancelled() {
+                return Err(CanteraError::Cancelled);
+            }
+            let scan = scan(self, &sub)?;
+            let filled = scan.filled();
+            if filled == 0 {
+                report.progress(Stage::Export, (idx + 1) as u64, total);
+                continue;
+            }
+            if !dir_created {
+                std::fs::create_dir_all(dir)?;
+                dir_created = true;
+            }
+            let stem = format!("{clean_name}_{ix}_{iy}_{iz}");
+            let path = dir.join(format!("{stem}.nbt"));
+            let tmp = dir.join(format!("{stem}.nbt.tmp"));
+            let written = (|| -> Result<()> {
+                let mut file = BufWriter::new(std::fs::File::create(&tmp)?);
+                nbt_structure_body(self, &sub, &scan, mc.data_version, &mut file, &NoReport)?;
+                file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+                std::fs::rename(&tmp, &path)?;
+                Ok(())
+            })();
+            if let Err(e) = written {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            total_blocks += filled;
+            parts.push(PartInfo {
+                path,
+                region: sub,
+                blocks: filled,
+            });
+            report.progress(Stage::Export, (idx + 1) as u64, total);
+        }
+        if parts.is_empty() {
+            return Err(CanteraError::EmptyWorld);
+        }
+        Ok(PartsSummary {
+            dir: dir.to_path_buf(),
+            parts,
+            total_blocks,
+        })
+    }
+
     /// Splits `region` (by default every block) into tiles of at most
     /// `max_size` blocks along each axis and writes each non-empty tile as a
     /// `.litematic` file inside `dir`.
@@ -537,30 +703,8 @@ impl World {
             Some(r) => r,
             None => self.bounds().ok_or(CanteraError::EmptyWorld)?,
         };
-        let size = region.size();
-        let nx = size.x.div_ceil(max_size.x);
-        let ny = size.y.div_ceil(max_size.y);
-        let nz = size.z.div_ceil(max_size.z);
-
-        let mut tiles: Vec<(u32, u32, u32, IBox)> = Vec::new();
-        for iy in 0..ny {
-            let y0 = region.min.y + (iy * max_size.y) as i32;
-            let y1 = (y0 + max_size.y as i32 - 1).min(region.max.y);
-            for iz in 0..nz {
-                let z0 = region.min.z + (iz * max_size.z) as i32;
-                let z1 = (z0 + max_size.z as i32 - 1).min(region.max.z);
-                for ix in 0..nx {
-                    let x0 = region.min.x + (ix * max_size.x) as i32;
-                    let x1 = (x0 + max_size.x as i32 - 1).min(region.max.x);
-                    tiles.push((
-                        ix,
-                        iy,
-                        iz,
-                        IBox::new(IVec3::new(x0, y0, z0), IVec3::new(x1, y1, z1)),
-                    ));
-                }
-            }
-        }
+        let tiles = tiles_of(&region, max_size);
+        let ny = region.size().y.div_ceil(max_size.y);
 
         let clean_name = if name.is_empty() { "cantera" } else { name };
         let total = tiles.len() as u64;
@@ -1084,5 +1228,123 @@ mod tests {
         assert_eq!(r0.grid.counts(), [("minecraft:stone".to_string(), 2)]);
         let r1 = cantera_core::import::read_file(&summary.parts[1].path).unwrap();
         assert_eq!(r1.grid.counts(), [("minecraft:oak_planks".to_string(), 1)]);
+    }
+
+    fn nbt_parts(w: &World, tile: u32) -> (tempfile::TempDir, PartsSummary) {
+        let dir = tempfile::tempdir().unwrap();
+        let mc = find("1.21.4").unwrap();
+        let s = w
+            .save_nbt_parts(dir.path(), "casa", mc, tile, None, &NoReport)
+            .unwrap();
+        (dir, s)
+    }
+
+    #[test]
+    fn nbt_parts_no_tile_exceeds_48() {
+        let mut w = World::new();
+        w.fill(
+            &crate::shape::Cuboid(IBox::new(IVec3::ZERO, IVec3::new(99, 2, 49))),
+            &crate::pattern::Pattern::Block(block("stone")),
+        );
+        let (_d, s) = nbt_parts(&w, 48);
+        assert_eq!(s.parts.len(), 3 * 2);
+        for p in &s.parts {
+            let size = p.region.size();
+            assert!(size.x <= 48 && size.y <= 48 && size.z <= 48, "{size:?}");
+            let v = decode(&std::fs::read(&p.path).unwrap());
+            let Value::List(sz) = &compound(&v)["size"] else {
+                panic!("size is a list")
+            };
+            assert_eq!(sz.len(), 3);
+        }
+        assert_eq!(s.total_blocks, 100 * 3 * 50);
+        let names: Vec<_> = s
+            .parts
+            .iter()
+            .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&"casa_0_0_0.nbt".to_string()));
+        assert!(names.contains(&"casa_2_0_1.nbt".to_string()));
+        let w2 = World::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mc = find("1.21.4").unwrap();
+        for bad in [0, 49] {
+            let e = w
+                .save_nbt_parts(dir.path(), "x", mc, bad, None, &NoReport)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("48"), "{e}");
+        }
+        assert!(matches!(
+            w2.save_nbt_parts(dir.path(), "x", mc, 48, None, &NoReport),
+            Err(CanteraError::EmptyWorld)
+        ));
+    }
+
+    #[test]
+    fn nbt_parts_skip_empty_tiles() {
+        let mut w = World::new();
+        w.set(IVec3::new(0, 0, 0), block("stone"));
+        w.set(IVec3::new(130, 0, 0), block("stone"));
+        let (_d, s) = nbt_parts(&w, 48);
+        assert_eq!(s.parts.len(), 2, "the tiles between hold only air");
+        assert!(s.parts.iter().all(|p| p.blocks == 1));
+    }
+
+    #[test]
+    fn nbt_structure_has_vanilla_layout() {
+        let mut w = World::new();
+        w.set(IVec3::new(5, 3, 7), block("stone"));
+        w.set(
+            IVec3::new(6, 3, 7),
+            block("oak_stairs[facing=north,half=bottom,shape=straight]"),
+        );
+        w.place_sign(
+            IVec3::new(7, 3, 7),
+            "oak_sign[rotation=4]",
+            &["hola"],
+            false,
+            "black",
+            find("1.21.4").unwrap().data_version,
+        )
+        .unwrap();
+        let (_d, s) = nbt_parts(&w, 48);
+        let v = decode(&std::fs::read(&s.parts[0].path).unwrap());
+        let root = compound(&v);
+        assert_eq!(
+            root["DataVersion"],
+            Value::Int(find("1.21.4").unwrap().data_version)
+        );
+        let Value::List(size) = &root["size"] else {
+            panic!()
+        };
+        assert_eq!(size, &vec![Value::Int(3), Value::Int(1), Value::Int(1)]);
+        let Value::List(palette) = &root["palette"] else {
+            panic!()
+        };
+        assert_eq!(palette.len(), 3);
+        let stairs = palette
+            .iter()
+            .map(compound)
+            .find(|c| c["Name"] == Value::String("minecraft:oak_stairs".into()))
+            .expect("stairs in the palette");
+        assert_eq!(
+            compound(&stairs["Properties"])["facing"],
+            Value::String("north".into())
+        );
+        let Value::List(blocks) = &root["blocks"] else {
+            panic!()
+        };
+        assert_eq!(blocks.len(), 3, "air is not listed");
+        let with_nbt = blocks
+            .iter()
+            .map(compound)
+            .filter(|b| b.contains_key("nbt"))
+            .count();
+        assert_eq!(with_nbt, 1, "the sign carries its block entity");
+        assert!(
+            compound(&blocks[0])["pos"]
+                == Value::List(vec![Value::Int(0), Value::Int(0), Value::Int(0)])
+        );
     }
 }
