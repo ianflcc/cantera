@@ -27,6 +27,7 @@ mod curve;
 mod delta;
 mod edited;
 mod edits_file;
+mod entities;
 mod export;
 mod geom;
 mod grid;
@@ -55,6 +56,10 @@ pub use curve::{spline, CurveKind};
 pub use delta::{decode_delta, decode_known, encode_delta, encode_known, Delta, Known, RawSection};
 pub use edited::{EditedWorld, WorldChange, WorldEdit, WorldEditStack};
 pub use edits_file::{EditEntry, EditsFile, EDITS_FORMAT};
+pub use entities::{
+    banner, container, from_file as entity_from_file, sign, Nbt, CONTAINER_SLOTS, DYES,
+    MAX_SIGN_LINE,
+};
 pub use export::{write_litematic, write_schem, PartInfo, PartsSummary, SaveSummary};
 pub use geom::IBox;
 pub use glam::{DVec3, IVec2, IVec3, UVec3};

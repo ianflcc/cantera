@@ -43,6 +43,7 @@ def build(w=None, at=(0, 0, 0)):
     w.set((dx, y0 + 1, z1), "oak_door[facing=south,half=lower,hinge=left]")
     w.set((dx, y0 + 2, z1), "oak_door[facing=south,half=upper,hinge=left]")
     w.set((dx, y0, z1 + 1), "stone_brick_stairs[facing=north]")
+    w.sign((dx + 2, y0 + 2, z1 + 1), ["Casa", "del pueblo"], block="oak_wall_sign[facing=south]")
 
     # Roof: a stair on each slope per step, the gable ends closed with planks.
     for k in range(4):

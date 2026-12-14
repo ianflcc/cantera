@@ -49,6 +49,32 @@ fn version_named(name: &str, call: &str) -> PyResult<&'static McVersion> {
 /// filled box of one block costs a few bytes per 16×16×16 section. Every
 /// operation that does real work runs in parallel and releases the GIL.
 ///
+/// A container item: `(item, count)` or `(item, count, slot)`.
+#[derive(FromPyObject)]
+enum Item {
+    Slotted(String, u8, u8),
+    Next(String, u8),
+}
+
+/// Items with their slots: unslotted ones take the first free slot in order.
+fn slotted(items: &[Item]) -> Vec<(String, u8, u8)> {
+    let taken: Vec<u8> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Slotted(_, _, s) => Some(*s),
+            Item::Next(..) => None,
+        })
+        .collect();
+    let mut free = (0..=u8::MAX).filter(|s| !taken.contains(s));
+    items
+        .iter()
+        .map(|i| match i {
+            Item::Slotted(n, c, s) => (n.clone(), *c, *s),
+            Item::Next(n, c) => (n.clone(), *c, free.next().unwrap_or(u8::MAX)),
+        })
+        .collect()
+}
+
 /// Coordinates are blocks: x east, y up, z south, any integer, negatives
 /// included. `World()` targets the newest Minecraft version unless you give
 /// one (or `cantera run --mc-version` did).
@@ -501,6 +527,91 @@ impl PyWorld {
         let inner = &mut self.inner;
         py.detach(|| inner.arch(a, b, rise, thickness, &pattern))
             .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A sign with up to 4 `lines` of at most 15 characters. `block` is any
+    /// sign block (`"oak_sign[rotation=4]"`, `"birch_wall_sign[facing=north]"`,
+    /// `"oak_hanging_sign"`).
+    #[pyo3(signature = (pos, lines, block="oak_sign[rotation=0]", glow=false, color="black"))]
+    fn sign(
+        &mut self,
+        py: Python<'_>,
+        pos: &Bound<'_, PyAny>,
+        lines: Vec<String>,
+        block: &str,
+        glow: bool,
+        color: &str,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.sign";
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, CALL, "pos", e))?;
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let dv = self.version.data_version;
+        self.inner
+            .place_sign(p, block, &lines, glow, color, dv)
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A chest holding `items`: `(item, count)` pairs fill the slots in
+    /// order, `(item, count, slot)` triples choose them.
+    #[pyo3(signature = (pos, items=Vec::new(), facing="north"))]
+    fn chest(
+        &mut self,
+        py: Python<'_>,
+        pos: &Bound<'_, PyAny>,
+        items: Vec<Item>,
+        facing: &str,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.chest";
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, CALL, "pos", e))?;
+        let items = slotted(&items);
+        let items: Vec<(&str, u8, u8)> =
+            items.iter().map(|(i, c, s)| (i.as_str(), *c, *s)).collect();
+        let dv = self.version.data_version;
+        self.inner
+            .place_chest(p, facing, &items, dv)
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A barrel holding `items` (same forms as `chest`).
+    #[pyo3(signature = (pos, items=Vec::new()))]
+    fn barrel(&mut self, py: Python<'_>, pos: &Bound<'_, PyAny>, items: Vec<Item>) -> PyResult<()> {
+        const CALL: &str = "World.barrel";
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, CALL, "pos", e))?;
+        let items = slotted(&items);
+        let items: Vec<(&str, u8, u8)> =
+            items.iter().map(|(i, c, s)| (i.as_str(), *c, *s)).collect();
+        let dv = self.version.data_version;
+        self.inner
+            .place_barrel(p, &items, dv)
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A standing banner of `color` with `patterns` as `(pattern, color)`
+    /// pairs, bottom layer first. `rotation` is 0 to 15.
+    #[pyo3(signature = (pos, color, patterns=Vec::new(), rotation=0))]
+    fn banner(
+        &mut self,
+        py: Python<'_>,
+        pos: &Bound<'_, PyAny>,
+        color: &str,
+        patterns: Vec<(String, String)>,
+        rotation: u8,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.banner";
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, CALL, "pos", e))?;
+        let patterns: Vec<(&str, &str)> = patterns
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let dv = self.version.data_version;
+        self.inner
+            .place_banner(p, color, &patterns, rotation, dv)
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// How many blocks carry a block entity (sign text, chest contents...).
+    fn entity_count(&self) -> usize {
+        self.inner.entity_count()
     }
 
     /// A tube of `radius` blocks along a curve through `points`. `curve` is

@@ -3,6 +3,7 @@
 //! through the NBT writer and parallel gzip. The dense array never exists.
 
 use crate::block::BlockId;
+use crate::entities;
 use crate::geom::{local, section_key, IBox};
 use crate::nbt::{NbtWriter, TAG_COMPOUND, TAG_END};
 use crate::pargz::ParGzWriter;
@@ -274,7 +275,15 @@ fn schem_body(
         }
         Ok(nbt.bytes(&bytes)?)
     })?;
-    nbt.begin_list("BlockEntities", TAG_END, 0)?;
+    let entities = w.entities(Some(region));
+    if entities.is_empty() {
+        nbt.begin_list("BlockEntities", TAG_END, 0)?;
+    } else {
+        nbt.begin_list("BlockEntities", TAG_COMPOUND, entities.len() as i32)?;
+        for (p, v) in entities {
+            nbt.element(&entities::to_schem(p - region.min, v))?;
+        }
+    }
     nbt.end_compound()?;
     nbt.finish()?.finish()?;
     Ok(())
@@ -383,12 +392,17 @@ fn litematic_body(
     if packer.used > 0 {
         nbt.longs(&[packer.cur as i64])?;
     }
-    for list in [
-        "Entities",
-        "TileEntities",
-        "PendingBlockTicks",
-        "PendingFluidTicks",
-    ] {
+    nbt.begin_list("Entities", TAG_END, 0)?;
+    let tiles = w.entities(Some(region));
+    if tiles.is_empty() {
+        nbt.begin_list("TileEntities", TAG_END, 0)?;
+    } else {
+        nbt.begin_list("TileEntities", TAG_COMPOUND, tiles.len() as i32)?;
+        for (p, v) in tiles {
+            nbt.element(&entities::to_litematic(p - region.min, v))?;
+        }
+    }
+    for list in ["PendingBlockTicks", "PendingFluidTicks"] {
         nbt.begin_list(list, TAG_END, 0)?;
     }
     nbt.end_compound()?;

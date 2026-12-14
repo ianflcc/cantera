@@ -15,6 +15,8 @@ pub struct World {
     pub(crate) sections: FxHashMap<IVec3, Arc<Section>>,
     /// Sections touched since the last [`World::take_dirty`].
     dirty: FxHashSet<IVec3>,
+    /// Block entities by position, each with the block it belongs to.
+    pub(crate) entities: FxHashMap<IVec3, (BlockId, fastnbt::Value)>,
 }
 
 /// What a section holds, as [`World::read_section`] reports it.
@@ -50,6 +52,9 @@ impl World {
             .entry(key)
             .or_insert_with(|| Arc::new(Section::Uniform(BlockId::AIR)));
         Arc::make_mut(section).set(local(p), b);
+        if self.entities.get(&p).is_some_and(|(owner, _)| *owner != b) {
+            self.entities.remove(&p);
+        }
     }
 
     pub(crate) fn mark_dirty(&mut self, key: IVec3) {
@@ -115,6 +120,7 @@ impl World {
             work.into_iter()
                 .filter(|(_, s)| !matches!(**s, Section::Uniform(BlockId::AIR))),
         );
+        self.prune_entities();
     }
 
     /// Smallest box holding every non-air block.
@@ -185,6 +191,7 @@ impl World {
     pub fn clear_all(&mut self) {
         self.dirty.extend(self.sections.keys().copied());
         self.sections.clear();
+        self.entities.clear();
     }
 
     /// Number of 16³ sections that exist (the ones never touched do not).

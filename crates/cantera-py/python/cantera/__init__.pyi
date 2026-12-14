@@ -488,6 +488,31 @@ class World:
 
         >>> w.weather(snow_above=80, moss_near_water=6, wear=0.15, seed=3)
         """
+    def sign(self, pos: Coord, lines: Sequence[str], block: str = "oak_sign[rotation=0]",
+             glow: bool = False, color: str = "black") -> None:
+        """A sign with up to 4 ``lines`` of at most 15 characters. ``block`` is any
+        sign block (``"oak_wall_sign[facing=north]"``, ``"oak_hanging_sign"``...);
+        a block that is not a sign raises ``ValueError``. The text goes away if
+        another block replaces the sign.
+
+        >>> w.sign((3, 1, 0), ["Panadería", "Doña Rosa"], block="oak_wall_sign[facing=south]")
+        """
+    def chest(self, pos: Coord, items: Sequence[Sequence[Union[str, int]]] = (),
+              facing: str = "north") -> None:
+        """A chest holding ``items``: ``(item, count)`` pairs take the slots in
+        order, ``(item, count, slot)`` choose them (0 to 26, counts 1 to 64).
+
+        >>> w.chest((2, 1, 2), [("bread", 12), ("minecraft:diamond", 3, 13)], facing="west")
+        """
+    def barrel(self, pos: Coord, items: Sequence[Sequence[Union[str, int]]] = ()) -> None:
+        """A barrel holding ``items`` (same forms as :meth:`chest`)."""
+    def banner(self, pos: Coord, color: str, patterns: Sequence[Tuple[str, str]] = (),
+               rotation: int = 0) -> None:
+        """A standing banner of ``color`` with ``(pattern, color)`` layers, bottom
+        first, such as ``("stripe_top", "red")`` or ``("creeper", "black")``.
+        ``rotation`` is 0 to 15."""
+    def entity_count(self) -> int:
+        """How many blocks carry a block entity (sign text, chest contents...)."""
     def dome(self, center: Coord, radius: float, pattern: PatternLike, hollow: bool = False) -> None:
         """The upper half (``y >= center.y``) of a ball of ``radius`` blocks.
         ``hollow=True`` keeps a one-block shell, open below.

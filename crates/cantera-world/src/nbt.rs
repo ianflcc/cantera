@@ -2,6 +2,7 @@
 //! arrays can be written piece by piece without holding them in memory.
 //! The caller is trusted to write what it declared.
 
+use fastnbt::Value;
 use std::io::{self, Write};
 
 pub(crate) const TAG_END: u8 = 0;
@@ -42,6 +43,23 @@ fn java_utf8(s: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+fn tag_of(v: &Value) -> u8 {
+    match v {
+        Value::Byte(_) => TAG_BYTE,
+        Value::Short(_) => TAG_SHORT,
+        Value::Int(_) => TAG_INT,
+        Value::Long(_) => TAG_LONG,
+        Value::Float(_) => TAG_FLOAT,
+        Value::Double(_) => TAG_DOUBLE,
+        Value::String(_) => TAG_STRING,
+        Value::ByteArray(_) => TAG_BYTE_ARRAY,
+        Value::IntArray(_) => TAG_INT_ARRAY,
+        Value::LongArray(_) => TAG_LONG_ARRAY,
+        Value::List(_) => TAG_LIST,
+        Value::Compound(_) => TAG_COMPOUND,
+    }
 }
 
 pub(crate) struct NbtWriter<W: Write> {
@@ -162,6 +180,64 @@ impl<W: Write> NbtWriter<W> {
         self.header(TAG_LIST, name)?;
         self.w.write_all(&[elem_tag])?;
         self.w.write_all(&len.to_be_bytes())
+    }
+
+    /// A whole value as an element of a list of its own type.
+    pub(crate) fn element(&mut self, v: &Value) -> io::Result<()> {
+        self.payload(v)
+    }
+
+    /// A named value of any kind; compound keys are written sorted, so the
+    /// same data always gives the same bytes.
+    #[allow(dead_code)]
+    pub(crate) fn value(&mut self, name: &str, v: &Value) -> io::Result<()> {
+        self.header(tag_of(v), name)?;
+        self.payload(v)
+    }
+
+    fn payload(&mut self, v: &Value) -> io::Result<()> {
+        match v {
+            Value::Byte(x) => self.w.write_all(&x.to_be_bytes()),
+            Value::Short(x) => self.w.write_all(&x.to_be_bytes()),
+            Value::Int(x) => self.w.write_all(&x.to_be_bytes()),
+            Value::Long(x) => self.w.write_all(&x.to_be_bytes()),
+            Value::Float(x) => self.w.write_all(&x.to_be_bytes()),
+            Value::Double(x) => self.w.write_all(&x.to_be_bytes()),
+            Value::String(s) => self.raw_string(s),
+            Value::ByteArray(a) => {
+                self.w.write_all(&(a.len() as i32).to_be_bytes())?;
+                let bytes: Vec<u8> = a.iter().map(|b| *b as u8).collect();
+                self.w.write_all(&bytes)
+            }
+            Value::IntArray(a) => {
+                self.w.write_all(&(a.len() as i32).to_be_bytes())?;
+                for x in a.iter() {
+                    self.w.write_all(&x.to_be_bytes())?;
+                }
+                Ok(())
+            }
+            Value::LongArray(a) => {
+                self.w.write_all(&(a.len() as i32).to_be_bytes())?;
+                for x in a.iter() {
+                    self.w.write_all(&x.to_be_bytes())?;
+                }
+                Ok(())
+            }
+            Value::List(items) => {
+                let tag = items.first().map_or(TAG_END, tag_of);
+                self.w.write_all(&[tag])?;
+                self.w.write_all(&(items.len() as i32).to_be_bytes())?;
+                items.iter().try_for_each(|i| self.payload(i))
+            }
+            Value::Compound(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                for k in keys {
+                    self.value(k, &map[k])?;
+                }
+                self.end_compound()
+            }
+        }
     }
 
     pub(crate) fn finish(self) -> io::Result<W> {

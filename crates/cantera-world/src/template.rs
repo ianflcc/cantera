@@ -123,7 +123,18 @@ impl Template {
     /// Loads a `.schem`, `.litematic` or vanilla `.nbt` structure file.
     pub fn load(path: &Path, anchor: IVec3) -> cantera_core::Result<Template> {
         let imported = cantera_core::import::read_file(path)?;
-        Ok(Template::from_grid(&imported.grid, anchor))
+        Ok(Template::from_imported(&imported, anchor))
+    }
+
+    /// An imported file as a template, block entities included.
+    pub fn from_imported(imported: &cantera_core::import::Imported, anchor: IVec3) -> Template {
+        let mut t = Template::from_grid(&imported.grid, anchor);
+        for raw in &imported.block_entities_data {
+            if let Some((p, nbt)) = crate::entities::from_file(raw) {
+                t.cells.set_entity(p, nbt);
+            }
+        }
+        t
     }
 }
 
@@ -165,6 +176,11 @@ impl World {
             }
             if !section.is_air() {
                 cells.sections.insert(key, Arc::new(section));
+            }
+        }
+        for (p, (block, nbt)) in &self.entities {
+            if region.contains(*p) && *block == self.get(*p) {
+                cells.entities.insert(*p, (*block, nbt.clone()));
             }
         }
         Template::new(cells, region, anchor)
@@ -247,6 +263,17 @@ impl World {
                 }
             }
         });
+        // Block entities travel with their blocks.
+        for (s, nbt) in t.cells.entities(Some(&t.bounds)) {
+            let d = s - t.anchor;
+            let (x, z) = orient.offset(d.x, d.z);
+            let p = at + IVec3::new(x, d.y, z);
+            let block = t.cells.get(s);
+            let block = states.get(&block).copied().unwrap_or(block);
+            if self.get(p) == block {
+                self.entities.insert(p, (block, nbt.clone()));
+            }
+        }
         dest
     }
 

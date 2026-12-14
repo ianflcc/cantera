@@ -4,6 +4,7 @@
 //! `isLightOn = 0` so Minecraft computes it on load.
 
 use crate::block::BlockId;
+use crate::entities;
 use crate::nbt::{NbtWriter, TAG_COMPOUND, TAG_END, TAG_STRING};
 use crate::section::{Section, SIDE, VOLUME};
 use crate::world::World;
@@ -271,6 +272,7 @@ fn encode_chunk(
     sections: &[(i32, &Section)],
     data_version: i32,
     biome: &str,
+    entities: &[(IVec3, &fastnbt::Value)],
 ) -> std::io::Result<Option<(Vec<u8>, u64)>> {
     let mut encoded: Vec<SectionData> = sections
         .iter()
@@ -327,7 +329,10 @@ fn encode_chunk(
     }
     w.end_compound()?;
 
-    w.begin_list("block_entities", TAG_COMPOUND, 0)?;
+    w.begin_list("block_entities", TAG_COMPOUND, entities.len() as i32)?;
+    for (p, v) in entities {
+        w.element(&entities::to_chunk(*p, v))?;
+    }
     w.begin_list("block_ticks", TAG_COMPOUND, 0)?;
     w.begin_list("fluid_ticks", TAG_COMPOUND, 0)?;
     w.begin_compound("structures")?;
@@ -605,6 +610,20 @@ impl World {
                 .push((key.y, sec));
         }
 
+        // Block entities by chunk, at their final height.
+        let mut ents_by_chunk: FxHashMap<IVec2, Vec<(IVec3, &fastnbt::Value)>> =
+            FxHashMap::default();
+        for (p, v) in self.entities(None) {
+            let at = p + IVec3::new(0, opts.y_offset, 0);
+            if (MIN_Y..=MAX_Y).contains(&at.y) {
+                ents_by_chunk
+                    .entry(IVec2::new(at.x >> 4, at.z >> 4))
+                    .or_default()
+                    .push((at, v));
+            }
+        }
+        let ents_by_chunk = &ents_by_chunk;
+
         type ChunkSections<'a> = (IVec2, Vec<(i32, &'a Section)>);
         type EncodedSlot = (usize, Option<(Vec<u8>, u64)>);
 
@@ -674,12 +693,26 @@ impl World {
                                         .then_some((nsy, s))
                                 })
                                 .collect();
-                            encode_chunk(chunk.x, chunk.y, &shifted, mc.data_version, &opts.biome)?
+                            encode_chunk(
+                                chunk.x,
+                                chunk.y,
+                                &shifted,
+                                mc.data_version,
+                                &opts.biome,
+                                ents_by_chunk.get(&chunk).map_or(&[], |v| v.as_slice()),
+                            )?
                         } else {
                             let (owned, _clipped) = shift_chunk_sections(&secs, opts.y_offset);
                             let refs: Vec<(i32, &Section)> =
                                 owned.iter().map(|(y, s)| (*y, s)).collect();
-                            encode_chunk(chunk.x, chunk.y, &refs, mc.data_version, &opts.biome)?
+                            encode_chunk(
+                                chunk.x,
+                                chunk.y,
+                                &refs,
+                                mc.data_version,
+                                &opts.biome,
+                                ents_by_chunk.get(&chunk).map_or(&[], |v| v.as_slice()),
+                            )?
                         };
                         let framed = match encoded {
                             Some((nbt, count)) => {
@@ -981,5 +1014,50 @@ mod tests {
             .warnings()
             .iter()
             .any(|w| matches!(w, Warning::ExceedsWorldHeight { .. })));
+    }
+
+    #[test]
+    fn anvil_region_contains_block_entity() {
+        let mut w = World::new();
+        w.fill(
+            &Cuboid(IBox::new(IVec3::new(0, 0, 0), IVec3::new(3, 0, 3))),
+            &Pattern::Block(block("minecraft:stone")),
+        );
+        w.place_sign(
+            IVec3::new(1, 1, 2),
+            "oak_sign[rotation=2]",
+            &["Hola"],
+            false,
+            "black",
+            4671,
+        )
+        .unwrap();
+        w.place_barrel(IVec3::new(2, 1, 1), &[("bread", 3, 0)], 4671)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mc = find("1.21.11").unwrap();
+        let opts = WorldOptions {
+            y_offset: 64,
+            ..WorldOptions::default()
+        };
+        w.save_world(dir.path(), mc, &opts, &NoReport).unwrap();
+        let chunk = read_chunk_nbt(&dir.path().join("region").join("r.0.0.mca"), 0, 0);
+        let Value::List(list) = field(&chunk, "block_entities") else {
+            panic!("block_entities is not a list")
+        };
+        assert_eq!(list.len(), 2);
+        let sign = list
+            .iter()
+            .find(|e| matches!(field(e, "id"), Value::String(s) if s == "minecraft:sign"))
+            .unwrap();
+        assert_eq!(field(sign, "x"), &Value::Int(1));
+        assert_eq!(field(sign, "y"), &Value::Int(65));
+        assert_eq!(field(sign, "z"), &Value::Int(2));
+        assert!(matches!(field(sign, "front_text"), Value::Compound(_)));
+        let barrel = list
+            .iter()
+            .find(|e| matches!(field(e, "id"), Value::String(s) if s == "minecraft:barrel"))
+            .unwrap();
+        assert_eq!(field(barrel, "x"), &Value::Int(2));
     }
 }
