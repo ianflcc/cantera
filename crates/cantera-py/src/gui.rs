@@ -3,7 +3,7 @@
 
 use crate::errors::from_core;
 use crate::world::PyWorld;
-use cantera_world::{decode_known, encode_delta};
+use cantera_world::{decode_known, encode_delta, encode_known};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::sync::Mutex;
@@ -41,4 +41,17 @@ pub fn _delta<'py>(
         })
         .map_err(|e| from_core("_delta(known)", e))?;
     Ok(PyBytes::new(py, &out))
+}
+
+/// The hash of every section of `world`, as the bytes `_delta` takes for
+/// `known`: what a side that was sent the whole world now holds.
+#[pyfunction]
+pub fn _hashes<'py>(py: Python<'py>, world: PyRef<'_, PyWorld>) -> Bound<'py, PyBytes> {
+    let w = world.world();
+    let out = py.detach(|| {
+        let mut out = Vec::new();
+        encode_known(&w.section_hashes(), &mut out);
+        out
+    });
+    PyBytes::new(py, &out)
 }

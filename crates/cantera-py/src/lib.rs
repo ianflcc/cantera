@@ -41,6 +41,7 @@ fn _cantera(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<world::PyPartsSummary>()?;
     m.add_function(wrap_pyfunction!(gui::_take_shown, m)?)?;
     m.add_function(wrap_pyfunction!(gui::_delta, m)?)?;
+    m.add_function(wrap_pyfunction!(gui::_hashes, m)?)?;
     m.add_function(wrap_pyfunction!(pattern::mix, m)?)?;
     m.add_function(wrap_pyfunction!(terrain::block_id, m)?)?;
     m.add_function(wrap_pyfunction!(terrain::block_name, m)?)?;

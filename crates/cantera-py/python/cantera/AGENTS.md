@@ -175,6 +175,23 @@ w.save("casa.litematic")
 
 Under the GUI a bare `w.save()` writes nothing: it shows `w` in the viewer.
 
+### Live with the GUI, over MCP
+
+With `cantera-gui` open, `python -m cantera.mcp` links to it by itself (the GUI
+listens on 127.0.0.1 only and writes its port and a token to `~/.cantera/live.json`;
+set `CANTERA_LIVE_FILE` to move that file). The loop is the same, with a window:
+
+1. **Build** (`build` tool): each successful call ends with `GUI: synced` and the
+   changed sections appear in the window as they happen.
+2. **Look**: the person sees it too; `render` gives you the picture.
+3. **Check** with `check`; **correct** and build again.
+4. Before rebuilding something the person may have touched, call `user_edits`: it lists
+   the blocks painted by hand since you last asked (`x y z block`, `removed` for one they
+   undid). A rebuild of those cells overwrites them, so keep or re-apply what they chose.
+
+`live_status` says whether the link is up. If the window closes mid-session, the
+next `build` says so and keeps working locally; nothing fails.
+
 ## Examples to copy from
 
 `examples/casa.py` (house), `torre.py` (tower), `castillo.py` (castle),

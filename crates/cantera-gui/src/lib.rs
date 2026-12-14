@@ -6,6 +6,7 @@ pub mod app;
 pub mod frame_stats;
 pub mod i18n;
 pub mod jobs;
+pub mod live;
 pub mod logo;
 pub mod project_file;
 pub mod script;

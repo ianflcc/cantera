@@ -19,6 +19,7 @@ import sys
 import traceback
 
 import cantera as c
+from cantera._live import Link
 
 PROTOCOL = "2024-11-05"
 
@@ -129,6 +130,23 @@ TOOLS = [
         },
     },
     {
+        "name": "live_status",
+        "description": (
+            "Whether a cantera-gui window is open and linked: when it is, every successful build shows up "
+            "in it as it happens. Without one, everything keeps working locally."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "user_edits",
+        "description": (
+            "Blocks the person painted by hand in the linked cantera-gui window since the last time you "
+            "asked, as 'x y z block' lines ('removed' when they undid one). Ask before rebuilding so you "
+            "respect what they changed; a rebuild of those cells will overwrite them."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "guide",
         "description": "How to build well with cantera: the loop, the rules and the API cheat sheet.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -140,6 +158,8 @@ class Session:
     """The world and the variables the agent's code shares."""
 
     def __init__(self):
+        self.link = Link()
+        self.link_was_up = False
         self.reset()
 
     def reset(self):
@@ -174,8 +194,24 @@ class Session:
         try:
             summary = f"world: {self.world!r}"
         except TypeError as e:
-            summary = str(e)
-        return (out.getvalue() + summary).strip(), False
+            return (out.getvalue() + str(e)).strip(), False
+        return (out.getvalue() + summary + self.sync()).strip(), False
+
+    def sync(self):
+        """Shows the world in the linked GUI; the line to add to the result
+        (empty when there never was a GUI). A broken link never fails a build."""
+        try:
+            sent = self.link.push(self.world)
+        except Exception as e:  # nothing about the link may break a build
+            self.link._drop(f"{type(e).__name__}: {e}")
+            sent = False
+        if sent:
+            self.link_was_up = True
+            return "\nGUI: synced"
+        if self.link_was_up:
+            self.link_was_up = False
+            return f"\n{self.link.note}; building continues locally"
+        return ""
 
 
 def _region(value):
@@ -213,6 +249,17 @@ def call(session, name, args):
         summary = session.world.save(args["path"], version=args.get("version"))
         shown = f"{summary.blocks:,} blocks in {tuple(summary.region.size)} -> {summary.path}"
         return text("\n".join([shown, *summary.warnings])), False
+    if name == "live_status":
+        session.link.connect()
+        return text(session.link.note), False
+    if name == "user_edits":
+        edits = session.link.user_edits()
+        if edits is None:
+            return text(session.link.note), False
+        if not edits:
+            return text("no hand edits since the last check"), False
+        lines = [f"{x} {y} {z} {block or 'removed'}" for x, y, z, block in edits]
+        return text("\n".join(lines)), False
     if name == "guide":
         return text(c.guide()), False
     raise KeyError(name)

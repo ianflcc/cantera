@@ -197,6 +197,11 @@ pub struct CanteraApp {
     script_panel_open: bool,
     script_tab: ScriptTab,
     script_first_frame: bool,
+    /// The local server `cantera.mcp` connects to; `None` when it could
+    /// not start.
+    live: Option<crate::live::Live>,
+    /// The project revision whose hand edits `live` was last told about.
+    live_edits_rev: Option<u64>,
     /// Pending `(reload_at, script_ms)` for `CANTERA_GUI_TIMING=1` logging on
     /// the frame right after GPU upload completes.
     pending_timing: Option<(SystemTime, f64)>,
@@ -238,6 +243,20 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Starts the live link unless `CANTERA_NO_LIVE` is set; a failure is
+/// only a missing feature, so it is not an error.
+fn start_live(ctx: &egui::Context) -> Option<crate::live::Live> {
+    if std::env::var_os("CANTERA_NO_LIVE").is_some() {
+        return None;
+    }
+    let ctx = ctx.clone();
+    crate::live::Live::start(
+        Arc::new(move || ctx.request_repaint()),
+        crate::live::info_path(),
+    )
+    .ok()
 }
 
 impl CanteraApp {
@@ -335,6 +354,8 @@ impl CanteraApp {
             script_panel_open: true,
             script_tab: ScriptTab::Output,
             script_first_frame: false,
+            live: start_live(&cc.egui_ctx),
+            live_edits_rev: None,
             pending_timing: None,
         };
         app.sync_size_widgets();
@@ -697,11 +718,88 @@ impl CanteraApp {
         }
         self.update_lod();
         self.poll_script(ctx);
+        self.poll_live(ctx);
         if self.debounce.poll(Instant::now()).is_some() {
             self.request_convert(false);
         }
         if self.debounce.is_pending() {
             ctx.request_repaint_after(DEBOUNCE);
+        }
+    }
+
+    /// Re-meshes the chunks around `dirty` sections and uploads them.
+    fn remesh_sections(&mut self, dirty: &HashSet<IVec3>) {
+        if dirty.is_empty() {
+            return;
+        }
+        let Some(world) = &self.project.world else {
+            return;
+        };
+        let shaped = Shaped::new(world);
+        for (chunk, quads) in mesh_keys(&shaped, dirty) {
+            self.lod_cache.remove(&(chunk, 2));
+            self.lod_cache.remove(&(chunk, 4));
+            self.lod_pending.remove(&(chunk, 2));
+            self.lod_pending.remove(&(chunk, 4));
+            self.chunk_lod.remove(&chunk);
+            if quads.is_empty() {
+                self.chunks.remove(&chunk);
+            } else {
+                self.chunks.insert(chunk, quads);
+            }
+        }
+        self.upload_chunks(dirty.iter().copied());
+    }
+
+    /// What an agent builds through the live link lands in the window, and
+    /// the hand edits are published for it to ask about.
+    fn poll_live(&mut self, ctx: &egui::Context) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let deltas = live.take_deltas();
+        if !deltas.is_empty() {
+            let world = self.project.world.get_or_insert_with(|| {
+                cantera_world::EditedWorld::new(Arc::new(cantera_world::World::new()))
+            });
+            let mut dirty: HashSet<IVec3> = HashSet::new();
+            let mut applied = false;
+            for d in &deltas {
+                match world.apply_base_delta(d) {
+                    Ok(touched) => {
+                        dirty.extend(crate::view::mesher::with_neighbors(touched));
+                        applied = true;
+                    }
+                    Err(e) => self.project.error = Some(format!("live link: bad delta: {e}")),
+                }
+            }
+            if applied {
+                if self.project.mc.is_none() {
+                    self.project.mc = Some(cantera_core::version::latest());
+                }
+                if self.project.table.is_none() {
+                    if let Ok(t) = BlockTable::bundled() {
+                        self.project.table = Some(Arc::new(t));
+                    }
+                }
+                self.project.revision += 1;
+                if let Some(world) = &self.project.world {
+                    self.project.mirror_center = crate::tools::mirror_center(world.bounds());
+                }
+                self.request_textures();
+                self.rebuild_atlas(ctx);
+                let first = self.chunks.is_empty();
+                self.remesh_sections(&dirty);
+                if first {
+                    self.camera = framing(self.project.world.as_ref());
+                }
+            }
+        }
+        if self.live_edits_rev != Some(self.project.revision) {
+            self.live_edits_rev = Some(self.project.revision);
+            if let (Some(live), Some(world)) = (&self.live, &self.project.world) {
+                live.publish_edits(world.edits());
+            }
         }
     }
 
@@ -801,24 +899,7 @@ impl CanteraApp {
             }
             self.request_textures();
             self.rebuild_atlas(ctx);
-            if !dirty_sections.is_empty() {
-                if let Some(world) = &self.project.world {
-                    let shaped = Shaped::new(world);
-                    for (chunk, quads) in mesh_keys(&shaped, &dirty_sections) {
-                        self.lod_cache.remove(&(chunk, 2));
-                        self.lod_cache.remove(&(chunk, 4));
-                        self.lod_pending.remove(&(chunk, 2));
-                        self.lod_pending.remove(&(chunk, 4));
-                        self.chunk_lod.remove(&chunk);
-                        if quads.is_empty() {
-                            self.chunks.remove(&chunk);
-                        } else {
-                            self.chunks.insert(chunk, quads);
-                        }
-                    }
-                    self.upload_chunks(dirty_sections.iter().copied());
-                }
-            }
+            self.remesh_sections(&dirty_sections);
             if self.script_first_frame {
                 self.camera = framing(self.project.world.as_ref());
                 self.script_first_frame = false;
