@@ -70,7 +70,7 @@ fn covers(element: &Element, face: Face) -> bool {
         Face::North => a[2] == 0. && a[0] <= 0. && b[0] >= 16. && a[1] <= 0. && b[1] >= 16.,
     }
 }
-pub(crate) fn bake(parts: &[(ModelRef, ResolvedModel)]) -> BakedModel {
+pub(crate) fn bake(parts: &[(ModelRef, impl std::borrow::Borrow<ResolvedModel>)]) -> BakedModel {
     let mut result = BakedModel {
         quads: Vec::new(),
         boxes: Vec::new(),
@@ -79,6 +79,7 @@ pub(crate) fn bake(parts: &[(ModelRef, ResolvedModel)]) -> BakedModel {
         translucent_hint: false,
     };
     for (reference, model) in parts {
+        let model = model.borrow();
         let transform = Mat3::from_rotation_y(-(reference.y as f32).to_radians())
             * Mat3::from_rotation_x((reference.x as f32).to_radians());
         for element in &model.elements {
@@ -184,13 +185,13 @@ pub(crate) fn bake(parts: &[(ModelRef, ResolvedModel)]) -> BakedModel {
             }
         }
     }
-    result.full_cube = parts.len() == 1 && parts[0].1.elements.len() == 1 && {
-        let e = &parts[0].1.elements[0];
-        e.from == [0.; 3]
-            && e.to == [16.; 3]
-            && e.rotation.is_none()
+    result.full_cube = if let [(_, model)] = parts {
+        matches!(model.borrow().elements.as_slice(), [e]
+            if e.from == [0.; 3] && e.to == [16.; 3] && e.rotation.is_none())
             && result.occludes == [true; 6]
             && !result.translucent_hint
+    } else {
+        false
     };
     result
 }

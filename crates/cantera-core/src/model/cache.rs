@@ -1,3 +1,4 @@
+use super::resolve::ResolvedModel;
 use super::{BakedModel, BakedQuad, Face, RenderLayer};
 use crate::assets::{open_zip, Layers};
 use crate::report::{Report, Warning};
@@ -8,6 +9,34 @@ use std::sync::{Arc, Mutex, RwLock};
 
 type BakeSlot = Arc<std::sync::OnceLock<Arc<BakedModel>>>;
 type BakeMap = FxHashMap<(String, u64), BakeSlot>;
+type BlockStates = FxHashMap<String, Option<Arc<BlockState>>>;
+type ResolvedModels = FxHashMap<String, Option<Arc<ResolvedModel>>>;
+
+struct BlockState {
+    definition: super::json::BlockState,
+    seed_period: Option<u64>,
+}
+
+fn seed_period(blockstate: &super::json::BlockState) -> Option<u64> {
+    let choices = blockstate
+        .variants
+        .values()
+        .chain(blockstate.multipart.iter().map(|part| &part.apply));
+    choices.fold(Some(1u64), |period, choice| {
+        let total = match choice {
+            super::json::Choices::One(c) => u64::from(c.weight),
+            super::json::Choices::Many(items) => items.iter().map(|c| u64::from(c.weight)).sum(),
+        }
+        .max(1);
+        period.and_then(|p| {
+            let (mut a, mut b) = (p, total);
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            (p / a).checked_mul(total)
+        })
+    })
+}
 
 fn model_properties(state: &str) -> std::collections::BTreeMap<String, String> {
     let mut props = crate::blockstate::properties(state);
@@ -61,7 +90,8 @@ pub struct BakedCache {
     layers: Mutex<Layers>,
     report: Arc<dyn Report + Send + Sync>,
     baked: RwLock<BakeMap>,
-    seed_periods: RwLock<FxHashMap<String, Option<u64>>>,
+    blockstates: RwLock<BlockStates>,
+    models: RwLock<ResolvedModels>,
     block_models: RwLock<FxHashMap<String, bool>>,
     entities: RwLock<BakeMap>,
     dynamic: crate::entity_model::dynamic::DynamicTextures,
@@ -100,7 +130,8 @@ impl BakedCache {
             layers: Mutex::new(Layers(layers)),
             report,
             baked: RwLock::new(FxHashMap::default()),
-            seed_periods: RwLock::new(FxHashMap::default()),
+            blockstates: RwLock::new(FxHashMap::default()),
+            models: RwLock::new(FxHashMap::default()),
             block_models: RwLock::new(FxHashMap::default()),
             entities: RwLock::new(FxHashMap::default()),
             dynamic: Default::default(),
@@ -130,7 +161,13 @@ impl BakedCache {
         {
             return self.get_entity(state, &Default::default());
         }
-        let seed = self.seed_period(state).map_or(seed, |period| seed % period);
+        let seed = if seed == 0 {
+            0
+        } else {
+            self.blockstate(state)
+                .map_or(Some(1), |blockstate| blockstate.seed_period)
+                .map_or(seed, |period| seed % period)
+        };
         let key = (state.to_string(), seed);
         let existing = {
             self.baked
@@ -152,48 +189,48 @@ impl BakedCache {
         Arc::clone(slot.get_or_init(|| Arc::new(self.bake(state, seed))))
     }
 
-    fn seed_period(&self, state: &str) -> Option<u64> {
-        if let Some(&period) = self.seed_periods.read().unwrap().get(state) {
-            return period;
-        }
+    /// Variants and multipart conditions are shared by all states of a block.
+    fn blockstate(&self, state: &str) -> Option<Arc<BlockState>> {
         let id = crate::blockstate::base_id(state);
         let name = id.strip_prefix("minecraft:").unwrap_or(id);
-        let path = format!("assets/minecraft/blockstates/{name}.json");
-        let blockstate = self
-            .layers
-            .lock()
-            .unwrap()
-            .read(&path)
-            .and_then(|bytes| serde_json::from_slice::<super::json::BlockState>(&bytes).ok());
-        let mut period = Some(1u64);
-        if let Some(blockstate) = blockstate {
-            let choices = blockstate
-                .variants
-                .values()
-                .chain(blockstate.multipart.iter().map(|part| &part.apply));
-            for choice in choices {
-                let total = match choice {
-                    super::json::Choices::One(c) => u64::from(c.weight),
-                    super::json::Choices::Many(items) => {
-                        items.iter().map(|c| u64::from(c.weight)).sum()
-                    }
-                }
-                .max(1);
-                period = period.and_then(|p| {
-                    let (mut a, mut b) = (p, total);
-                    while b != 0 {
-                        (a, b) = (b, a % b);
-                    }
-                    (p / a).checked_mul(total)
-                });
-            }
+        if let Some(blockstate) = self.blockstates.read().unwrap().get(name) {
+            return blockstate.clone();
         }
-        *self
-            .seed_periods
+        let path = format!("assets/minecraft/blockstates/{name}.json");
+        let bytes = self.layers.lock().unwrap().read(&path);
+        let blockstate = bytes
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .map(|definition| {
+                Arc::new(BlockState {
+                    seed_period: seed_period(&definition),
+                    definition,
+                })
+            });
+        self.blockstates
             .write()
             .unwrap()
-            .entry(state.to_string())
-            .or_insert(period)
+            .entry(name.to_owned())
+            .or_insert(blockstate)
+            .clone()
+    }
+
+    /// Model inheritance depends on the asset, independently of the selected rotation.
+    fn resolved_model(&self, name: &str) -> Option<Arc<ResolvedModel>> {
+        if let Some(model) = self.models.read().unwrap().get(name) {
+            return model.clone();
+        }
+        let mut layers = self.layers.lock().expect("model layers lock poisoned");
+        if let Some(model) = self.models.read().unwrap().get(name) {
+            return model.clone();
+        }
+        let model = super::resolve::resolve(&mut layers, name)
+            .ok()
+            .map(Arc::new);
+        self.models
+            .write()
+            .unwrap()
+            .insert(name.to_owned(), model.clone());
+        model
     }
 
     /// Loads a native-size texture from the active resource layers or dynamic cache.
@@ -376,36 +413,26 @@ impl BakedCache {
     }
 
     fn find_block_model(&self, state: &str) -> bool {
-        let mut layers = self.layers.lock().expect("model layers lock poisoned");
-        let id = crate::blockstate::base_id(state);
-        let name = id.strip_prefix("minecraft:").unwrap_or(id);
-        let Some(blockstate) = layers
-            .read(&format!("assets/minecraft/blockstates/{name}.json"))
-            .and_then(|bytes| serde_json::from_slice::<super::json::BlockState>(&bytes).ok())
-        else {
+        let Some(blockstate) = self.blockstate(state) else {
             return false;
         };
-        let refs = super::resolve::select(&blockstate, &model_properties(state), 0);
+        let refs = super::resolve::select(&blockstate.definition, &model_properties(state), 0);
         !refs.is_empty()
             && refs.iter().all(|reference| {
-                super::resolve::resolve(&mut layers, &reference.model)
-                    .is_ok_and(|model| model.builtin.is_none() && !model.elements.is_empty())
+                self.resolved_model(&reference.model)
+                    .is_some_and(|model| model.builtin.is_none() && !model.elements.is_empty())
             })
     }
 
     fn entity_particle_box(&self, state: &str) -> BakedModel {
-        let id = crate::blockstate::base_id(state);
-        let name = id.strip_prefix("minecraft:").unwrap_or(id);
-        let mut layers = self.layers.lock().expect("model layers lock poisoned");
-        let particle = layers
-            .read(&format!("assets/minecraft/blockstates/{name}.json"))
-            .and_then(|bytes| serde_json::from_slice::<super::json::BlockState>(&bytes).ok())
+        let particle = self
+            .blockstate(state)
             .and_then(|blockstate| {
-                super::resolve::select(&blockstate, &model_properties(state), 0)
+                super::resolve::select(&blockstate.definition, &model_properties(state), 0)
                     .into_iter()
                     .next()
             })
-            .and_then(|reference| super::resolve::resolve(&mut layers, &reference.model).ok())
+            .and_then(|reference| self.resolved_model(&reference.model))
             .and_then(|model| super::resolve::texture_path(&model.textures, "#particle"));
         let mut result = fallback(state);
         if let Some(texture) = particle {
@@ -595,18 +622,16 @@ impl BakedCache {
     }
 
     pub fn is_entity_rendered(&self, state: &str) -> bool {
-        let mut layers = self.layers.lock().expect("model layers lock poisoned");
-        let id = crate::blockstate::base_id(state);
-        let name = id.strip_prefix("minecraft:").unwrap_or(id);
-        let Some(bytes) = layers.read(&format!("assets/minecraft/blockstates/{name}.json")) else {
+        let Some(blockstate) = self.blockstate(state) else {
             return false;
         };
-        let Ok(blockstate) = serde_json::from_slice::<super::json::BlockState>(&bytes) else {
-            return false;
-        };
-        let refs = super::resolve::select(&blockstate, &crate::blockstate::properties(state), 0);
+        let refs = super::resolve::select(
+            &blockstate.definition,
+            &crate::blockstate::properties(state),
+            0,
+        );
         refs.iter().any(|r| {
-            super::resolve::resolve(&mut layers, &r.model).is_ok_and(|m| {
+            self.resolved_model(&r.model).is_some_and(|m| {
                 m.builtin.as_deref() == Some("builtin/entity")
                     || (m.elements.is_empty()
                         && super::resolve::texture_path(&m.textures, "#particle").is_some())
@@ -618,48 +643,31 @@ impl BakedCache {
         self.bake_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let fallback = || fallback(state);
-        let id = crate::blockstate::base_id(state);
-        let name = id.strip_prefix("minecraft:").unwrap_or(id);
-        let path = format!("assets/minecraft/blockstates/{name}.json");
-        let resolved = {
-            let mut layers = self.layers.lock().expect("model layers lock poisoned");
-            let Some(bytes) = layers.read(&path) else {
-                drop(layers);
-                self.warn_once(state);
-                return fallback();
-            };
-            let Ok(blockstate) = serde_json::from_slice::<super::json::BlockState>(&bytes) else {
-                drop(layers);
-                self.warn_once(state);
-                return fallback();
-            };
-            let refs = super::resolve::select(&blockstate, &model_properties(state), seed);
-            if refs.is_empty() {
-                drop(layers);
-                // Some cartesian combinations of declared block properties
-                // have no multipart part (for example an unattached wall).
-                // They are empty states, not corrupt models.
-                return BakedModel {
-                    quads: Vec::new(),
-                    boxes: Vec::new(),
-                    occludes: [false; 6],
-                    full_cube: false,
-                    translucent_hint: false,
-                };
-            }
-            let mut parts = Vec::with_capacity(refs.len());
-            for reference in refs {
-                match super::resolve::resolve(&mut layers, &reference.model) {
-                    Ok(model) => parts.push((reference, model)),
-                    Err(_) => {
-                        drop(layers);
-                        self.warn_once(state);
-                        return fallback();
-                    }
-                }
-            }
-            parts
+        let Some(blockstate) = self.blockstate(state) else {
+            self.warn_once(state);
+            return fallback();
         };
+        let refs = super::resolve::select(&blockstate.definition, &model_properties(state), seed);
+        if refs.is_empty() {
+            // Some cartesian combinations of declared block properties
+            // have no multipart part (for example an unattached wall).
+            // They are empty states, not corrupt models.
+            return BakedModel {
+                quads: Vec::new(),
+                boxes: Vec::new(),
+                occludes: [false; 6],
+                full_cube: false,
+                translucent_hint: false,
+            };
+        }
+        let mut resolved = Vec::with_capacity(refs.len());
+        for reference in refs {
+            let Some(model) = self.resolved_model(&reference.model) else {
+                self.warn_once(state);
+                return fallback();
+            };
+            resolved.push((reference, model));
+        }
         if let Some((_, model)) = resolved.iter().find(|(_, model)| {
             model.builtin.as_deref() == Some("builtin/entity")
                 || (model.elements.is_empty()
@@ -993,7 +1001,8 @@ mod tests {
         assert!(cache.has_block_model(state));
         cache.layers.lock().unwrap().0.clear();
         assert!(cache.has_block_model(state));
-        assert!(!cache.find_block_model(state));
+        // The signature differs, but both states use the same cached assets.
+        assert!(cache.has_block_model("minecraft:oak_sign[rotation=4]"));
     }
 
     #[test]
