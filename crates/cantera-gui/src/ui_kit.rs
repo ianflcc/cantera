@@ -185,6 +185,41 @@ pub fn scrubby_slider(
 
 /// Illustrated empty-state block for panels or tabs without data yet.
 pub fn empty_state(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, hint: &str) {
+    let avail_h = ui.available_height();
+    if avail_h < 48.0 {
+        ui.centered_and_justified(|ui| {
+            let resp = ui.horizontal(|ui| {
+                ui.label(icon(glyph).size(15.0).color(pal.text_weak));
+                ui.label(
+                    RichText::new(title)
+                        .small()
+                        .family(FontFamily::Name(SEMIBOLD.into()))
+                        .color(pal.text),
+                );
+            });
+            if !hint.is_empty() {
+                resp.response.on_hover_text(hint);
+            }
+        });
+        return;
+    }
+    if avail_h < 110.0 {
+        ui.vertical_centered(|ui| {
+            ui.add_space(((avail_h - 46.0) * 0.5).max(2.0));
+            ui.horizontal(|ui| {
+                ui.label(icon(glyph).size(18.0).color(pal.text_weak));
+                ui.label(
+                    RichText::new(title)
+                        .family(FontFamily::Name(SEMIBOLD.into()))
+                        .color(pal.text),
+                );
+            });
+            if !hint.is_empty() {
+                ui.add(egui::Label::new(RichText::new(hint).small().color(pal.text_weak)).wrap());
+            }
+        });
+        return;
+    }
     ui.vertical_centered(|ui| {
         ui.add_space(16.0);
         ui.label(icon(glyph).size(28.0).color(pal.text_weak));

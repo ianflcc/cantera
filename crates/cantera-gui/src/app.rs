@@ -3018,7 +3018,7 @@ mod tests {
     fn pill_span_stays_in_viewport_right_of_rail() {
         for width in [160.0, 240.0, 900.0] {
             let rect = egui::Rect::from_min_size(egui::pos2(270.0, 40.0), egui::vec2(width, 500.0));
-            let span = crate::ui::overlays::pill_span(rect);
+            let span = crate::ui::viewport_hud::pill_span(rect);
             assert!(span.left() >= rect.left() + 68.0, "{width}: overlaps rail");
             assert!(
                 span.right() <= rect.right() - 12.0,

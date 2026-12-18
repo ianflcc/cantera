@@ -407,7 +407,9 @@ pub fn apply_appearance(ctx: &egui::Context, cfg: AppearanceConfig) {
         state.bg_stroke.color = stroke;
         state.corner_radius = cr;
     }
-    w.active.fg_stroke.color = p.accent_text;
+    // egui's `Visuals::strong_text_color()` reads `widgets.active.fg_stroke.color`,
+    // so keep it as `p.text` (accent-filled controls set `p.accent_text` explicitly).
+    w.active.fg_stroke.color = p.text;
 
     ctx.set_theme(theme);
     ctx.style_mut_of(theme, |style| {

@@ -315,8 +315,33 @@ impl CanteraApp {
                 // Family chips with icons
                 ui.horizontal_wrapped(|ui| {
                     for fam in BlockFamily::ALL {
-                        let label = format!("{} {}", fam.icon(), fam.label(s));
-                        ui.selectable_value(&mut self.catalog.family, fam, label);
+                        let selected = self.catalog.family == fam;
+                        let text_color = if selected { pal.accent_text } else { pal.text };
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(
+                            &format!("{} ", fam.icon()),
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::new(
+                                    13.0,
+                                    egui::FontFamily::Name(crate::theme::ICONS.into()),
+                                ),
+                                color: text_color,
+                                ..Default::default()
+                            },
+                        );
+                        job.append(
+                            fam.label(s),
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::proportional(13.0),
+                                color: text_color,
+                                ..Default::default()
+                            },
+                        );
+                        if ui.selectable_label(selected, job).clicked() {
+                            self.catalog.family = fam;
+                        }
                     }
                 });
                 ui.separator();
@@ -325,71 +350,43 @@ impl CanteraApp {
                     ui.colored_label(pal.danger, err);
                 }
 
-                // Measure remaining rect once before laying out the footer from the bottom up,
-                // then place the ScrollArea cleanly in the leftover top rect without parent cursor drift.
                 let body_rect = ui.available_rect_before_wrap();
-                let mut footer_h = 0.0;
-                if let Some(editor) = &mut self.catalog.editor {
-                    let mut footer_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(body_rect)
-                            .layout(egui::Layout::bottom_up(egui::Align::Min)),
-                    );
-                    if ui_kit::primary_button(&mut footer_ui, &pal, None, s.apply).clicked() {
-                        match editor.validated_state(&catalog) {
-                            Ok(state) => chosen = Some(state),
-                            Err(e) => error = Some(e),
-                        }
-                    }
-                    if let Some(info) = catalog.get(&editor.id) {
-                        if !info.info.properties.is_empty() {
-                            footer_ui.horizontal_wrapped(|ui| {
-                                for (key, value) in &mut editor.properties {
-                                    egui::ComboBox::from_id_salt(("cat_prop", key))
-                                        .selected_text(value.as_str())
-                                        .show_ui(ui, |ui| {
-                                            for option in &info.info.properties[key] {
-                                                ui.selectable_value(value, option.clone(), option);
-                                            }
-                                        });
-                                    ui.weak(key);
-                                }
-                            });
-                        }
-                    }
-                    footer_ui.horizontal(|ui| {
-                        thumb_tile_button(ui, ctx, &mut self.thumbs, &editor.id, 36.0, false);
-                        ui.strong(short_id(&editor.id));
-                        let is_fav = self.favorite_blocks.iter().any(|f| f == &editor.id);
-                        let star = if is_fav { "★" } else { "☆" };
-                        if ui
-                            .small_button(star)
-                            .on_hover_text(s.toggle_favorite_tip)
-                            .clicked()
-                        {
-                            toggle_favorite(&mut self.favorite_blocks, &editor.id);
-                        }
-                    });
-                    footer_ui.separator();
-                    footer_h = footer_ui.min_rect().height() + ui.spacing().item_spacing.y;
-                }
+                let spacing = ui.spacing().item_spacing.x;
+                let has_editor = self.catalog.editor.is_some();
+                let has_props = self
+                    .catalog
+                    .editor
+                    .as_ref()
+                    .and_then(|e| catalog.get(&e.id))
+                    .is_some_and(|info| !info.info.properties.is_empty());
+                let footer_h_id = ui.scope_id().with("catalog_footer_h");
+                let default_footer_h = if !has_editor {
+                    0.0
+                } else if has_props {
+                    84.0
+                } else {
+                    52.0
+                };
+                let reserved_footer_h = if has_editor {
+                    ctx.data(|d| d.get_temp::<f32>(footer_h_id))
+                        .unwrap_or(default_footer_h)
+                        .clamp(48.0, (body_rect.height() * 0.5).max(48.0))
+                } else {
+                    0.0
+                };
 
                 self.catalog
                     .ensure_search(&catalog, &mut self.thumbs, self.locale.ui_lang());
                 self.thumbs.begin_frame(ctx);
                 let blocks = &self.catalog.search.as_ref().unwrap().ids;
-                let spacing = ui.spacing().item_spacing.x;
                 let cell_size = 38.0;
                 let columns = adaptive_columns(body_rect.width(), cell_size, spacing);
                 let rows = blocks.len().div_ceil(columns);
-                let list_h = (body_rect.height() - footer_h).max(64.0);
-                let list_rect =
-                    Rect::from_min_size(body_rect.min, egui::vec2(body_rect.width(), list_h));
-                let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
+                let list_h = (body_rect.height() - reserved_footer_h).max(64.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .max_height(list_h)
-                    .show_rows(&mut list_ui, cell_size + 4.0, rows, |ui, range| {
+                    .show_rows(ui, cell_size + 4.0, rows, |ui, range| {
                         for row in range {
                             ui.horizontal(|ui| {
                                 for id in blocks.iter().skip(row * columns).take(columns) {
@@ -410,13 +407,73 @@ impl CanteraApp {
                             });
                         }
                     });
-                ui.allocate_exact_size(
-                    egui::vec2(
-                        body_rect.width(),
-                        (list_h + footer_h).min(body_rect.height()),
-                    ),
-                    Sense::hover(),
-                );
+
+                if let Some(editor) = &mut self.catalog.editor {
+                    let footer_top = ui.cursor().top();
+                    ui.separator();
+                    if let Some(info) = catalog.get(&editor.id) {
+                        if !info.info.properties.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for (key, value) in &mut editor.properties {
+                                    egui::ComboBox::from_id_salt(("cat_prop", key))
+                                        .selected_text(value.as_str())
+                                        .show_ui(ui, |ui| {
+                                            for option in &info.info.properties[key] {
+                                                ui.selectable_value(value, option.clone(), option);
+                                            }
+                                        });
+                                    ui.weak(key);
+                                }
+                            });
+                        }
+                    }
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 36.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui_kit::primary_button(ui, &pal, None, s.apply).clicked() {
+                                match editor.validated_state(&catalog) {
+                                    Ok(state) => chosen = Some(state),
+                                    Err(e) => error = Some(e),
+                                }
+                            }
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    thumb_tile_button(
+                                        ui,
+                                        ctx,
+                                        &mut self.thumbs,
+                                        &editor.id,
+                                        34.0,
+                                        false,
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(short_id(&editor.id))
+                                                .strong()
+                                                .color(pal.text),
+                                        )
+                                        .truncate(),
+                                    );
+                                    let is_fav =
+                                        self.favorite_blocks.iter().any(|f| f == &editor.id);
+                                    let star = if is_fav { "★" } else { "☆" };
+                                    if ui
+                                        .small_button(star)
+                                        .on_hover_text(s.toggle_favorite_tip)
+                                        .clicked()
+                                    {
+                                        toggle_favorite(&mut self.favorite_blocks, &editor.id);
+                                    }
+                                },
+                            );
+                        },
+                    );
+                    let actual_footer_h =
+                        (ui.min_rect().bottom() - footer_top) + ui.spacing().item_spacing.y;
+                    ctx.data_mut(|d| d.insert_temp(footer_h_id, actual_footer_h));
+                }
             });
 
         if let Some(id) = chosen {

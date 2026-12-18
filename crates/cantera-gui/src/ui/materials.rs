@@ -31,6 +31,46 @@ pub fn stack_size_for_block(id: &str) -> u64 {
     }
 }
 
+pub fn format_compact_quantity(count: u64, id: &str, unit: QuantityUnit) -> String {
+    let stack = stack_size_for_block(id);
+    let short_num = |n: u64| {
+        if n < 10_000 {
+            n.to_string()
+        } else if n < 100_000 {
+            format!("{:.1}k", n as f64 / 1_000.0)
+        } else if n < 1_000_000 {
+            format!("{}k", n / 1_000)
+        } else {
+            format!("{:.1}M", n as f64 / 1_000_000.0)
+        }
+    };
+    match unit {
+        QuantityUnit::Blocks => short_num(count),
+        QuantityUnit::Stacks64 => {
+            let st = count / stack;
+            if st == 0 {
+                (count % stack).to_string()
+            } else if st < 1_000 {
+                format!("{st}st")
+            } else {
+                format!("{}st", short_num(st))
+            }
+        }
+        QuantityUnit::Shulkers1728 => {
+            let shulker = 27 * stack;
+            let sh = count / shulker;
+            let st = (count % shulker) / stack;
+            if sh > 0 {
+                format!("{sh}sh")
+            } else if st > 0 {
+                format!("{st}st")
+            } else {
+                (count % stack).to_string()
+            }
+        }
+    }
+}
+
 pub fn format_quantity(count: u64, id: &str, unit: QuantityUnit) -> String {
     let stack = stack_size_for_block(id);
     match unit {
@@ -360,20 +400,22 @@ impl CanteraApp {
                         });
                 }
                 MaterialViewMode::Grid => {
-                    let cell = self.swatch_size.max(28.0) + 12.0;
+                    let text_h = 14.0;
+                    let cell_w = self.swatch_size.max(36.0) + 12.0;
+                    let cell_h = self.swatch_size.max(28.0) + 8.0 + text_h;
                     let spacing = ui.spacing().item_spacing.x;
-                    let cols = adaptive_columns(ui.available_width(), cell, spacing);
+                    let cols = adaptive_columns(ui.available_width(), cell_w, spacing);
                     let row_count = rows.len().div_ceil(cols);
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
-                        .show_rows(ui, cell + 16.0, row_count, |ui, range| {
+                        .show_rows(ui, cell_h + 2.0, row_count, |ui, range| {
                             for r_idx in range {
                                 ui.horizontal(|ui| {
                                     for (id, n) in rows.iter().skip(r_idx * cols).take(cols) {
                                         let selected =
                                             self.selected.as_deref() == Some(id.as_str());
                                         let (rect, resp) = ui.allocate_exact_size(
-                                            egui::vec2(cell, cell + 14.0),
+                                            egui::vec2(cell_w, cell_h),
                                             Sense::click(),
                                         );
                                         let bg = if selected {
@@ -392,8 +434,12 @@ impl CanteraApp {
                                                 egui::StrokeKind::Inside,
                                             );
                                         }
+                                        let thumb_area_h = rect.height() - text_h;
                                         let thumb_rect = Rect::from_center_size(
-                                            egui::pos2(rect.center().x, rect.top() + cell * 0.5),
+                                            egui::pos2(
+                                                rect.center().x,
+                                                rect.top() + thumb_area_h * 0.5,
+                                            ),
                                             egui::vec2(self.swatch_size, self.swatch_size),
                                         );
                                         if let Some(tex) = self.thumbs.get(&ctx, id) {
@@ -409,11 +455,14 @@ impl CanteraApp {
                                         } else {
                                             self.paint_swatch(ui, thumb_rect, id);
                                         }
-                                        let qty = format_quantity(*n, id, self.quantity_unit);
-                                        ui.painter().text(
+                                        let qty_short =
+                                            format_compact_quantity(*n, id, self.quantity_unit);
+                                        let qty_full = format_quantity(*n, id, self.quantity_unit);
+                                        let text_clip = rect.shrink2(egui::vec2(2.0, 0.0));
+                                        ui.painter().with_clip_rect(text_clip).text(
                                             egui::pos2(rect.center().x, rect.bottom() - 2.0),
                                             egui::Align2::CENTER_BOTTOM,
-                                            qty,
+                                            qty_short,
                                             egui::FontId::monospace(10.0),
                                             pal.text_weak,
                                         );
@@ -439,6 +488,7 @@ impl CanteraApp {
                                         resp.clone().on_hover_ui(|ui| {
                                             ui.strong(&display);
                                             ui.monospace(id);
+                                            ui.label(qty_full);
                                         });
                                         resp.context_menu(|ui| {
                                             if ui.button(s.replace_btn).clicked() {

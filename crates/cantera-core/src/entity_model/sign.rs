@@ -454,7 +454,8 @@ pub(crate) fn bake(
                 }
                 matrix.transform_point3(p).to_array()
             }),
-            uv: [[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+            // Flip U horizontally while keeping CCW quad winding for front (-Z) and back (+Z).
+            uv: [[1., 0.], [0., 0.], [0., 1.], [1., 1.]],
             texture,
             tint: None,
             cull: None,

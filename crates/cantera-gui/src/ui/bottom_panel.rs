@@ -34,7 +34,9 @@ impl CanteraApp {
             .map(|sel| (sel.min() + sel.max()) / 2)
             .or(self.last_hover);
 
-        let max_bottom = (ui.ctx().content_rect().height() * 0.6).clamp(160.0, 520.0);
+        let screen_h = ui.ctx().content_rect().height();
+        let min_viewport_h = 340.0;
+        let max_bottom = (screen_h - min_viewport_h).clamp(110.0, 520.0);
         let panel = if self.layout.bottom_open {
             egui::Panel::bottom("bottom_panel_open")
                 .resizable(true)
