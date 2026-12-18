@@ -11,6 +11,12 @@ use cantera_world::BlockId;
 use eframe::egui::{self, Color32, Rect, Sense};
 use std::collections::BTreeMap;
 
+const MATERIAL_ACTIONS_HEIGHT: f32 = 26.0;
+
+fn material_content_height(swatch_size: f32) -> f32 {
+    (swatch_size + 8.0).max(MATERIAL_ROW)
+}
+
 pub fn stack_size_for_block(id: &str) -> u64 {
     let base = id
         .split('[')
@@ -303,7 +309,7 @@ impl CanteraApp {
         } else {
             match self.material_view_mode {
                 MaterialViewMode::List => {
-                    let row_h = (self.swatch_size + 8.0).max(MATERIAL_ROW);
+                    let row_h = material_content_height(self.swatch_size) + MATERIAL_ACTIONS_HEIGHT;
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show_rows(ui, row_h, rows.len(), |ui, range| {
@@ -545,7 +551,7 @@ impl CanteraApp {
                 }
             },
         );
-        // Inline hover/selected actions on the right (zero layout shift!)
+        // The action strip has a fixed height so hovering does not move the list.
         if row.contains_pointer()
             || selected
             || self
@@ -555,48 +561,54 @@ impl CanteraApp {
             let b_ref = self.block_ref(id);
             let is_hi = b_ref.is_some() && b_ref == Some(self.highlight);
             let btn_rect = Rect::from_min_max(
-                egui::pos2(
-                    (row.rect.right() - 100.0).max(row.rect.left()),
-                    row.rect.top() + 2.0,
-                ),
-                egui::pos2(row.rect.right() - 2.0, row.rect.bottom() - 2.0),
+                egui::pos2(row.rect.left(), row.rect.bottom() - MATERIAL_ACTIONS_HEIGHT),
+                row.rect.right_bottom() - egui::vec2(4.0, 2.0),
             );
-            let mut btn_ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
-            btn_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if converted
-                    && ui
-                        .small_button(ui_kit::icon(egui_phosphor::regular::EYE_SLASH))
-                        .on_hover_text(s.exclude_btn)
-                        .clicked()
-                {
-                    *action_exclude = Some(id.to_string());
+            let mut btn_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(btn_rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            btn_ui.shrink_clip_rect(btn_rect);
+            let spacing = btn_ui.spacing_mut();
+            spacing.item_spacing.x = 4.0;
+            spacing.interact_size = egui::vec2(22.0, 20.0);
+            spacing.button_padding = egui::vec2(3.0, 2.0);
+            let ui = &mut btn_ui;
+            if converted
+                && ui
+                    .small_button(ui_kit::icon(egui_phosphor::regular::EYE_SLASH))
+                    .on_hover_text(s.exclude_btn)
+                    .clicked()
+            {
+                *action_exclude = Some(id.to_string());
+            }
+            if ui
+                .small_button(ui_kit::icon(egui_phosphor::regular::ARROWS_LEFT_RIGHT))
+                .on_hover_text(s.replace_btn)
+                .clicked()
+            {
+                *action_replace = Some(id.to_string());
+            }
+            if let Some(r_id) = b_ref {
+                if self.isolate_button(ui, r_id) {
+                    *isolate = Some(r_id);
                 }
                 if ui
-                    .small_button(ui_kit::icon(egui_phosphor::regular::ARROWS_LEFT_RIGHT))
-                    .on_hover_text(s.replace_btn)
+                    .selectable_label(is_hi, ui_kit::icon(egui_phosphor::regular::CROSSHAIR))
+                    .on_hover_text(s.highlight_btn)
                     .clicked()
                 {
-                    *action_replace = Some(id.to_string());
+                    *action_highlight = Some(r_id);
                 }
-                if let Some(r_id) = b_ref {
-                    if self.isolate_button(ui, r_id) {
-                        *isolate = Some(r_id);
-                    }
-                    if ui
-                        .selectable_label(is_hi, ui_kit::icon(egui_phosphor::regular::CROSSHAIR))
-                        .on_hover_text(s.highlight_btn)
-                        .clicked()
-                    {
-                        *action_highlight = Some(r_id);
-                    }
-                }
-            });
+            }
         }
         row.clone().on_hover_ui(|ui| {
             if let Some(tex) = &thumb {
                 ui.image((tex.id(), egui::vec2(128.0, 128.0)));
             }
             ui.strong(display);
+            ui.label(qty);
             ui.monospace(id);
         });
         row.context_menu(|ui| {
@@ -675,16 +687,17 @@ pub(crate) fn material_row_sized(
     swatch_size: f32,
     paint_swatch: impl FnOnce(&egui::Ui, Rect),
 ) -> egui::Response {
-    let row_h = (swatch_size + 8.0).max(MATERIAL_ROW);
-    let size = egui::vec2(ui.available_width(), row_h);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
+    let row_h = material_content_height(swatch_size);
+    let size = egui::vec2(ui.available_width(), row_h + MATERIAL_ACTIONS_HEIGHT);
+    let (row, response) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(row) {
         let p = ui.painter();
         if selected {
-            p.rect_filled(rect, 4, pal.accent_soft);
+            p.rect_filled(row, 4, pal.accent_soft);
         } else if response.hovered() {
-            p.rect_filled(rect, 4, pal.widget_hover);
+            p.rect_filled(row, 4, pal.widget_hover);
         }
+        let rect = Rect::from_min_size(row.min, egui::vec2(row.width(), row_h));
         let sw = swatch_size.clamp(18.0, row_h - 6.0);
         let swatch = Rect::from_min_size(
             egui::pos2(rect.left() + 6.0, rect.center().y - sw * 0.5),
@@ -693,14 +706,22 @@ pub(crate) fn material_row_sized(
         paint_swatch(ui, swatch);
         p.rect_stroke(swatch, 3, (1.0, pal.border), egui::StrokeKind::Outside);
 
-        let count_galley = p.layout_no_wrap(
-            count_text.to_string(),
-            egui::FontId::monospace(11.5),
-            pal.text_weak,
-        );
-        let count_w = count_galley.size().x;
         let name_x = swatch.right() + 8.0;
-        let name_w = (rect.right() - 8.0 - count_w - 8.0 - name_x).max(0.0);
+        let text_right = rect.right() - 8.0;
+        let mut count_job = egui::text::LayoutJob::single_section(
+            count_text.to_string(),
+            egui::TextFormat {
+                font_id: egui::FontId::monospace(11.5),
+                color: pal.text_weak,
+                ..Default::default()
+            },
+        );
+        count_job.wrap =
+            egui::text::TextWrapping::truncate_at_width((text_right - name_x).max(0.0));
+        let count_galley = p.layout_job(count_job);
+        let count_w = count_galley.size().x;
+        let count_x = text_right - count_w;
+        let name_w = (count_x - 8.0 - name_x).max(0.0);
         let mut job = egui::text::LayoutJob::single_section(
             display_name.to_string(),
             egui::TextFormat {
@@ -717,15 +738,16 @@ pub(crate) fn material_row_sized(
         };
         let name_galley = p.layout_job(job);
         let text_y = rect.center().y - name_galley.size().y * 0.5 - 1.0;
-        p.galley(egui::pos2(name_x, text_y), name_galley, pal.text);
-        p.galley(
-            egui::pos2(
-                rect.right() - 8.0 - count_w,
-                rect.center().y - count_galley.size().y * 0.5 - 1.0,
-            ),
-            count_galley,
-            pal.text_weak,
-        );
+        if name_w > 0.0 {
+            p.galley(egui::pos2(name_x, text_y), name_galley, pal.text);
+        }
+        if count_x >= name_x {
+            p.galley(
+                egui::pos2(count_x, rect.center().y - count_galley.size().y * 0.5 - 1.0),
+                count_galley,
+                pal.text_weak,
+            );
+        }
 
         let bar = Rect::from_min_max(
             egui::pos2(name_x, rect.bottom() - 3.5),
@@ -747,6 +769,95 @@ pub(crate) fn material_row_sized(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_row_keeps_actions_clear_of_quantity() {
+        use egui::{pos2, vec2, Event};
+        use egui_phosphor::regular::{ARROWS_LEFT_RIGHT, CROSSHAIR, EYE, EYE_SLASH};
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = CanteraApp::new(&cc);
+        let world = std::sync::Arc::new(cantera_world::World::new());
+        app.project.world = Some(cantera_world::EditedWorld::new(world));
+        let pal = app.pal();
+        for (width, swatch_size, quantity) in
+            [(300.0, 22.0, "12 sh + 15 st + 23"), (150.0, 72.0, "529")]
+        {
+            app.swatch_size = swatch_size;
+            let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 160.0));
+            let draw = |selected, events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(bounds),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let row = app.render_material_list_item(
+                            ui,
+                            &ctx,
+                            &pal,
+                            "minecraft:stone",
+                            "Stone",
+                            quantity,
+                            0.5,
+                            selected,
+                            true,
+                            None,
+                            &mut None,
+                            &mut None,
+                            &mut None,
+                            &mut None,
+                            &mut None,
+                            &mut None,
+                            &mut None,
+                        );
+                        assert!(bounds.contains_rect(row.rect));
+                    },
+                );
+                output.textures_delta.clear();
+                output
+            };
+            draw(false, vec![]);
+            for selected in [false, true] {
+                let pointer = if selected {
+                    pos2(-10.0, -10.0)
+                } else {
+                    pos2(12.0, 12.0)
+                };
+                let output = draw(selected, vec![Event::PointerMoved(pointer)]);
+                let text_bounds = |label: &str| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.text() == label => {
+                                let rect = text.visual_bounding_rect();
+                                assert!(
+                                    bounds.contains_rect(rect)
+                                        && shape.clip_rect.contains_rect(rect),
+                                    "{label} is clipped at panel width {width}: {rect:?}"
+                                );
+                                Some(rect)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {label} at panel width {width}"))
+                };
+                let count = text_bounds(quantity);
+                let mut used = vec![count];
+                for icon in [ARROWS_LEFT_RIGHT, CROSSHAIR, EYE, EYE_SLASH] {
+                    let rect = text_bounds(icon);
+                    assert!(
+                        used.iter().all(|other| !rect.intersects(*other)),
+                        "{icon} overlaps other row content at width {width}: {rect:?}, {used:?}"
+                    );
+                    used.push(rect);
+                }
+            }
+        }
+    }
 
     #[test]
     fn dock_content_stays_visible_after_resizing_materials() {
