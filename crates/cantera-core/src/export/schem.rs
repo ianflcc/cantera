@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Write;
 
-/// Sponge schematic axes are stored as unsigned shorts.
+/// Sponge schematic axes use the unsigned value of an NBT short.
 const MAX_AXIS: u32 = u16::MAX as u32;
 
 #[derive(Serialize)]
@@ -157,11 +157,25 @@ mod tests {
     }
 
     #[test]
+    fn exports_an_axis_at_the_unsigned_short_limit() {
+        let grid = BlockGrid {
+            size: glam::UVec3::new(MAX_AXIS, 1, 1),
+            palette: vec!["minecraft:air".into()],
+            cells: vec![0; MAX_AXIS as usize],
+        };
+        let mut buf = Vec::new();
+        write_schem(&grid, 3700, &mut buf).unwrap();
+        let s: Schem = fastnbt::from_bytes(&ungzip(&buf)).unwrap();
+        assert_eq!(s.width as u16, u16::MAX);
+        assert_eq!(s.block_data.into_inner().len(), u16::MAX as usize);
+    }
+
+    #[test]
     fn rejects_axes_longer_than_a_short() {
         let grid = BlockGrid {
-            size: glam::UVec3::new(70_000, 1, 1),
+            size: glam::UVec3::new(MAX_AXIS + 1, 1, 1),
             palette: vec!["minecraft:air".into()],
-            cells: vec![0; 70_000],
+            cells: vec![0; MAX_AXIS as usize + 1],
         };
         assert!(write_schem(&grid, 3700, Vec::new()).is_err());
     }

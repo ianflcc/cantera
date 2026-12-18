@@ -271,7 +271,11 @@ fn sample_triangle(mesh: &Mesh, t: usize, dims: UVec3, faces: bool, out: &mut Sa
         .and_then(|v| Some([*v.get(idx[0])?, *v.get(idx[1])?, *v.get(idx[2])?]));
 
     let longest = (b - a).length().max((c - b).length()).max((a - c).length());
-    let n = ((longest / STEP).ceil() as u32).max(1);
+    if !longest.is_finite() {
+        return;
+    }
+    let max_n = dims.max_element().saturating_mul(4).max(1024);
+    let n = ((longest / STEP).ceil() as u32).clamp(1, max_n);
     let max_cell = (dims.max(UVec3::ONE) - UVec3::ONE).as_vec3();
     for i in 0..=n {
         for j in 0..=(n - i) {

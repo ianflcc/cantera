@@ -212,12 +212,9 @@ impl BakedCache {
         if let Some(color) = self.colors.read().unwrap().get(texture) {
             return *color;
         }
-        let name = texture.strip_prefix("minecraft:").unwrap_or(texture);
-        let bytes = self
-            .layers
-            .lock()
-            .unwrap()
-            .read(&format!("assets/minecraft/textures/{name}.png"));
+        let (namespace, name) = texture.split_once(':').unwrap_or(("minecraft", texture));
+        let path = format!("assets/{namespace}/textures/{name}.png");
+        let bytes = self.layers.lock().unwrap().read(&path);
         let color = bytes
             .and_then(|b| image::load_from_memory(&b).ok())
             .and_then(|img| {
@@ -257,12 +254,13 @@ impl BakedCache {
         if let Some(color) = self.linear_colors.read().unwrap().get(texture) {
             return *color;
         }
-        let name = texture.strip_prefix("minecraft:").unwrap_or(texture);
+        let (namespace, name) = texture.split_once(':').unwrap_or(("minecraft", texture));
+        let path = format!("assets/{namespace}/textures/{name}.png");
         let measured = self
             .layers
             .lock()
             .unwrap()
-            .read(&format!("assets/minecraft/textures/{name}.png"))
+            .read(&path)
             .and_then(|bytes| image::load_from_memory(&bytes).ok())
             .and_then(|img| {
                 let img = img.to_rgba8();

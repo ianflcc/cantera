@@ -128,7 +128,7 @@ pub fn checked(v: glam::I64Vec3) -> PyResult<PyVec3> {
 }
 
 pub fn coord(v: i64) -> PyResult<i32> {
-    if v.abs() > COORD_LIMIT {
+    if !(-COORD_LIMIT..=COORD_LIMIT).contains(&v) {
         return Err(PyValueError::new_err(format!(
             "coordinate {v} is out of range (limit ±{COORD_LIMIT})"
         )));

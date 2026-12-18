@@ -2603,7 +2603,9 @@ impl CanteraApp {
             (egui::Key::Num8, Tool::FloodFill),
         ];
         for (key, tool) in keys {
-            if ctx.input(|i| i.key_pressed(key)) {
+            if ctx.input(|i| i.key_pressed(key)) && self.tool != tool {
+                self.finish_stroke();
+                self.selecting = false;
                 self.tool = tool;
             }
         }

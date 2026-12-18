@@ -95,7 +95,7 @@ impl Matcher {
                     return vec![Orientation::None];
                 };
                 let props = &info.info.properties;
-                if let Some(values) = props.get("axis") {
+                let list: Vec<Orientation> = if let Some(values) = props.get("axis") {
                     [("y", Axis::Y), ("x", Axis::X), ("z", Axis::Z)]
                         .into_iter()
                         .filter(|(s, _)| values.iter().any(|v| v == s))
@@ -113,7 +113,12 @@ impl Matcher {
                     .map(|(_, f)| Orientation::Facing(f))
                     .collect()
                 } else {
+                    Vec::new()
+                };
+                if list.is_empty() {
                     vec![Orientation::None]
+                } else {
+                    list
                 }
             })
             .collect();

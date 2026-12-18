@@ -279,7 +279,13 @@ impl Pipeline {
         let triangles = mesh
             .triangles
             .iter()
-            .map(|t| t.map(|i| mesh.positions[i as usize]))
+            .filter_map(|&t| {
+                Some([
+                    *mesh.positions.get(t[0] as usize)?,
+                    *mesh.positions.get(t[1] as usize)?,
+                    *mesh.positions.get(t[2] as usize)?,
+                ])
+            })
             .collect();
         let sampled = Arc::new(Sampled {
             dims,

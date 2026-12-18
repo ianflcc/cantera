@@ -316,6 +316,9 @@ impl Project {
     }
 
     pub fn record_applied_edit(&mut self, e: WorldEdit) {
+        if e.changes.is_empty() {
+            return;
+        }
         if self.history.push_applied(e) {
             self.notices.push(
                 "the oldest edits left the undo history (memory limit); they stay applied".into(),

@@ -178,16 +178,16 @@ def main():
     before = set(sys.modules)
     ns, err = None, None
     started = time.perf_counter()
+    real = os.path.normcase(os.path.realpath(folder)) + os.sep
     try:
         ns = runpy.run_path(script, run_name="__main__")
     except SystemExit as e:
         if e.code not in (None, 0):
-            err = _error(script, os.path.normcase(os.path.realpath(folder)), *sys.exc_info())
+            err = _error(script, real, *sys.exc_info())
     except BaseException:
-        err = _error(script, os.path.normcase(os.path.realpath(folder)), *sys.exc_info())
+        err = _error(script, real, *sys.exc_info())
     ms = (time.perf_counter() - started) * 1000.0
 
-    real = os.path.normcase(os.path.realpath(folder)) + os.sep
     _send(proto, b"I", json.dumps(_imports(before, real, seen)).encode("utf-8"))
     world = None
     if err is None:

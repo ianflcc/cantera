@@ -86,6 +86,33 @@ def test_save_with_path_still_writes_in_gui_mode(tmp_path, monkeypatch):
     assert _cantera._take_shown() is None
 
 
+@pytest.mark.parametrize("use_build", [False, True])
+def test_template_bare_save_keeps_the_displayed_world(tmp_path, monkeypatch, use_build):
+    monkeypatch.setenv("CANTERA_GUI", "1")
+    active = c.World()
+    active.set((0, 0, 0), "glass")
+    active.save()
+    script = tmp_path / "piece.py"
+    body = (
+        "import cantera as c\n"
+        "w = c.World()\n"
+        "w.set((0, 0, 0), 'stone')\n"
+        "assert w.save().blocks == 1\n"
+    )
+    if use_build:
+        from textwrap import indent
+
+        body = "def build():\n" + indent(body + "return w\n", "    ")
+    script.write_text(body, encoding="utf-8")
+    try:
+        assert len(c.template(script, cache=False)) == 1
+        assert _cantera._take_shown() is active
+        active.save()
+        assert _cantera._take_shown() is active
+    finally:
+        _cantera._take_shown()
+
+
 def test_bare_save_without_gui_mode_still_needs_a_path(monkeypatch):
     monkeypatch.delenv("CANTERA_GUI", raising=False)
     monkeypatch.delenv("CANTERA_OUTPUT", raising=False)

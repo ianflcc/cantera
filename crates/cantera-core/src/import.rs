@@ -163,6 +163,9 @@ fn read_sponge(raw: &[u8]) -> Result<Sponge> {
 
 fn read_schem(raw: &[u8]) -> Result<Imported> {
     let sponge = read_sponge(raw)?;
+    if sponge.size.x < 1 || sponge.size.y < 1 || sponge.size.z < 1 {
+        return Err(bad("schematic dimensions must be positive"));
+    }
     check_size(sponge.size)?;
     let by_index: HashMap<i32, &str> = sponge
         .palette
@@ -339,12 +342,20 @@ struct LiteState {
 /// Corner with the smallest coordinates and the size of a region
 /// (litematica stores a negative size for a region that extends backwards
 /// from its position).
-fn extent(r: &Region) -> (IVec3, UVec3) {
+fn extent(r: &Region) -> Result<(IVec3, UVec3)> {
     let p = IVec3::new(r.position.x, r.position.y, r.position.z);
     let s = IVec3::new(r.size.x, r.size.y, r.size.z);
     let backwards = |v: i32| if v < 0 { v + 1 } else { 0 };
-    let min = p + IVec3::new(backwards(s.x), backwards(s.y), backwards(s.z));
-    (min, s.abs().as_uvec3())
+    let min = IVec3::new(
+        p.x.checked_add(backwards(s.x))
+            .ok_or_else(|| bad("region position overflow"))?,
+        p.y.checked_add(backwards(s.y))
+            .ok_or_else(|| bad("region position overflow"))?,
+        p.z.checked_add(backwards(s.z))
+            .ok_or_else(|| bad("region position overflow"))?,
+    );
+    let size = UVec3::new(s.x.unsigned_abs(), s.y.unsigned_abs(), s.z.unsigned_abs());
+    Ok((min, size))
 }
 
 fn read_litematic(raw: &[u8]) -> Result<Imported> {
@@ -352,18 +363,45 @@ fn read_litematic(raw: &[u8]) -> Result<Imported> {
     if lite.regions.is_empty() {
         return Err(bad("the file has no regions"));
     }
-    let extents: Vec<(IVec3, UVec3)> = lite.regions.values().map(extent).collect();
-    let lo = extents
-        .iter()
-        .map(|e| e.0)
-        .reduce(IVec3::min)
-        .expect("not empty");
-    let hi = extents
-        .iter()
-        .map(|(min, size)| *min + size.as_ivec3())
-        .reduce(IVec3::max)
-        .expect("not empty");
-    let size = (hi - lo).as_uvec3();
+    let extents: Vec<(IVec3, UVec3)> = lite.regions.values().map(extent).collect::<Result<_>>()?;
+    let mut lo = extents[0].0;
+    let mut hi = lo;
+    let mut first = true;
+    for &(min, size) in &extents {
+        let sx = i32::try_from(size.x).map_err(|_| bad("region size overflow"))?;
+        let sy = i32::try_from(size.y).map_err(|_| bad("region size overflow"))?;
+        let sz = i32::try_from(size.z).map_err(|_| bad("region size overflow"))?;
+        let r_hi = IVec3::new(
+            min.x
+                .checked_add(sx)
+                .ok_or_else(|| bad("region extent overflow"))?,
+            min.y
+                .checked_add(sy)
+                .ok_or_else(|| bad("region extent overflow"))?,
+            min.z
+                .checked_add(sz)
+                .ok_or_else(|| bad("region extent overflow"))?,
+        );
+        if first {
+            lo = min;
+            hi = r_hi;
+            first = false;
+        } else {
+            lo = lo.min(min);
+            hi = hi.max(r_hi);
+        }
+    }
+    let size = UVec3::new(
+        hi.x.checked_sub(lo.x)
+            .ok_or_else(|| bad("region extent overflow"))? as u32,
+        hi.y.checked_sub(lo.y)
+            .ok_or_else(|| bad("region extent overflow"))? as u32,
+        hi.z.checked_sub(lo.z)
+            .ok_or_else(|| bad("region extent overflow"))? as u32,
+    );
+    if size.x < 1 || size.y < 1 || size.z < 1 {
+        return Err(bad("schematic dimensions must be positive"));
+    }
     check_size(size)?;
     let mut palette = Palette::new();
     let mut cells = vec![0u16; cells_of(size)];

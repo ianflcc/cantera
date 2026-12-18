@@ -143,7 +143,7 @@ impl World {
                         let p = IVec3::new(x, y, z);
                         let layer = if y == h {
                             top
-                        } else if y >= h - depth {
+                        } else if y >= h.saturating_sub(depth) {
                             fill
                         } else {
                             deep
@@ -204,12 +204,18 @@ impl World {
         let mut slabs: Vec<(i32, i32, &mut [u32])> = Vec::new();
         let mut rest = &mut out[..];
         let mut x = region.min.x;
-        while x <= region.max.x {
+        loop {
             let end = ((x >> 4) * 16 + 15).min(region.max.x);
             let (slab, tail) = rest.split_at_mut((end - x + 1) as usize * ny * nz);
             slabs.push((x, end, slab));
             rest = tail;
-            x = end + 1;
+            let Some(next) = end.checked_add(1) else {
+                break;
+            };
+            if next > region.max.x {
+                break;
+            }
+            x = next;
         }
         slabs.par_iter_mut().for_each(|(x_lo, x_hi, slab)| {
             let mut cells = [BlockId::AIR; 4096];

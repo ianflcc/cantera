@@ -3,9 +3,10 @@
 import os
 import runpy
 
-from ._cantera import EmptyWorldError, Template, World
+from ._cantera import EmptyWorldError, Template, World, _suppress_show
 
 _cache = {}
+_MAX_CACHE = 256
 
 
 def _key(path, params):
@@ -36,22 +37,26 @@ def template(path, *, anchor=None, cache=True, **params):
     key = _key(path, {**params, "__anchor": anchor})
     if cache and key in _cache:
         return _cache[key]
-    saved = os.environ.pop("CANTERA_OUTPUT", None)
+    saved_out = os.environ.pop("CANTERA_OUTPUT", None)
+    was_suppressed = _suppress_show(True)
     try:
         ns = runpy.run_path(path, init_globals={"params": dict(params)}, run_name="cantera_template")
+        result = None
+        if callable(ns.get("build")):
+            result = ns["build"](**params)
+        elif isinstance(ns.get("template"), Template):
+            result = ns["template"]
+        else:
+            for name in ("w", "world"):
+                if isinstance(ns.get(name), World):
+                    result = ns[name]
+                    break
     finally:
-        if saved is not None:
-            os.environ["CANTERA_OUTPUT"] = saved
-    result = None
-    if callable(ns.get("build")):
-        result = ns["build"](**params)
-    elif isinstance(ns.get("template"), Template):
-        result = ns["template"]
-    else:
-        for name in ("w", "world"):
-            if isinstance(ns.get(name), World):
-                result = ns[name]
-                break
+        if saved_out is None:
+            os.environ.pop("CANTERA_OUTPUT", None)
+        else:
+            os.environ["CANTERA_OUTPUT"] = saved_out
+        _suppress_show(was_suppressed)
     if result is None:
         raise ValueError(
             f"template({path!r}): the script must leave a World called `w` (or `world`), "
@@ -66,5 +71,7 @@ def template(path, *, anchor=None, cache=True, **params):
     elif anchor is not None:
         result = result.with_anchor(anchor)
     if cache:
+        if len(_cache) >= _MAX_CACHE:
+            _cache.pop(next(iter(_cache)))
         _cache[key] = result
     return result

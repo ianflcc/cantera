@@ -227,6 +227,10 @@ def _region(value):
     return None if value is None else tuple(tuple(corner) for corner in value)
 
 
+class _UnknownTool(Exception):
+    pass
+
+
 def call(session, name, args):
     """Runs one tool. Returns (content list, is_error)."""
     text = lambda s: [{"type": "text", "text": s}]  # noqa: E731
@@ -234,10 +238,10 @@ def call(session, name, args):
         out, bad = session.build(args["code"], bool(args.get("reset")))
         return text(out), bad
     if name == "render":
-        kw = {k: args[k] for k in ("angle", "side", "y", "grid", "highlight_issues") if k in args}
-        if "size" in args:
+        kw = {k: args[k] for k in ("angle", "side", "y", "grid", "highlight_issues") if args.get(k) is not None}
+        if args.get("size") is not None:
             kw["size"] = tuple(args["size"])
-        if "region" in args:
+        if args.get("region") is not None:
             kw["region"] = _region(args["region"])
         image = session.world.render(view=args.get("view", "iso"), **kw)
         return [{"type": "image", "data": base64.b64encode(image.png()).decode(), "mimeType": "image/png"}], False
@@ -276,11 +280,13 @@ def call(session, name, args):
             return text(json.dumps(c.block_info(args["name"]), ensure_ascii=False, sort_keys=True)), False
         ids = c.find_blocks(args.get("query", ""), limit=int(args.get("limit", 30)), family=args.get("family"))
         return text("\n".join(f"{i} — {c.block_info(i)['family']} — {c.block_info(i)['source']}" for i in ids)), False
-    raise KeyError(name)
+    raise _UnknownTool(name)
 
 
 def handle(session, message):
     """The reply to one JSON-RPC message, or None for a notification."""
+    if not isinstance(message, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
     method, ident = message.get("method"), message.get("id")
 
     def ok(result):
@@ -306,7 +312,7 @@ def handle(session, message):
         params = message.get("params") or {}
         try:
             content, bad = call(session, params.get("name"), params.get("arguments") or {})
-        except KeyError as e:
+        except _UnknownTool as e:
             return fail(-32602, f"unknown tool {e}")
         except Exception as e:  # a tool failed: the agent reads why and corrects
             return ok({"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True})
@@ -315,6 +321,10 @@ def handle(session, message):
 
 
 def main():
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     session = Session()
     for line in sys.stdin:
         line = line.strip()

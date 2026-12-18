@@ -342,10 +342,9 @@ impl World {
                 }
             }
         }
-        // Digging goes first so the road and its slabs win.
-        let mut all: Vec<(IVec3, BlockId)> =
-            cleared.into_iter().map(|p| (p, BlockId::AIR)).collect();
-        all.extend(cells);
+        // Road and slabs go first so dedup_by_key keeps them over digging.
+        let mut all = cells;
+        all.extend(cleared.into_iter().map(|p| (p, BlockId::AIR)));
         all.sort_by_key(|(p, _)| (p.x, p.y, p.z));
         all.dedup_by_key(|(p, _)| *p);
         Ok(RoadPlan { path, blocks: all })
