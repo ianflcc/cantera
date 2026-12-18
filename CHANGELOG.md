@@ -2,9 +2,9 @@
 
 Changes to the Python API, the world engine and the desktop app. Dates are the day each
 phase was completed; the plan is in
-`docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` and the reasons
+`docs/architecture/roadmap.md` and the reasons
 behind each choice in
-`docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
+`docs/architecture/world-engine.md`.
 
 ## 1.1.0 (2026-12-14)
 
@@ -42,8 +42,6 @@ format 3 (formats 1 and 2 still open).
 
 ### Pending items and improvements (2026-12-13)
 
-Plan: `docs/superpowers/plans/2026-12-13-pendientes-y-mejoras.md`.
-
 - **Compound shapes:** `w.roof(footprint, kind, stairs=, slab=)`, `w.arch`,
   `w.dome`, `w.torus` and `w.sweep` along a Catmull-Rom curve.
 - **Smart roads:** `w.road(..., max_slope=, slab=, max_cut=, bridge=)` finds
@@ -61,12 +59,12 @@ Plan: `docs/superpowers/plans/2026-12-13-pendientes-y-mejoras.md`.
   (`1.21.9` and `1.21.10` added).
 - **CI validated on GitHub:** `ci.yml` on three systems, `wheels.yml`, a test
   release with the installer, and a fix so uninstalling also removes the
-  PATH entry. See `docs/proximos-pasos/validacion-ci.md`.
+  PATH entry. See `docs/guides/ci-validation.md`.
 - **In-game check:** `crates/cantera-py/examples/_generar_todos.py` writes the
   five examples as `.litematic` and `.schem`; a round trip of the 10 files
   matches block for block and `w.check()` gives 0. Checked inside Minecraft 1.21.11
   with Litematica and WorldEdit; two defects in `casa` (unconnected panes, door
-  against the floor) were found and fixed (`docs/proximos-pasos/verificacion-minecraft.md`).
+  against the floor) were found and fixed (`docs/guides/minecraft-verification.md`).
 
 ### Survival utilities (2026-12-13)
 

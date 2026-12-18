@@ -316,9 +316,11 @@ Documentation map:
 | `crates/cantera-py/README.md` | Python user guide, API overview, measured performance |
 | `crates/cantera-py/python/cantera/AGENTS.md` | the guide an agent reads (`cantera.guide()`) |
 | `crates/cantera-py/examples/README.md` | the examples and how they are tested |
-| `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` | the phases (1-8), their status and numbers |
-| `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md` | how the engine works and why (decisions W1-W21, in Spanish) |
-| `docs/superpowers/specs/2026-12-10-cantera-design.md` | the converter design and decision log |
+| `docs/README.md` | documentation index |
+| `docs/status.md` | current status, verification numbers, and remaining notes |
+| `docs/architecture/roadmap.md` | the phases (1-8), their status and numbers |
+| `docs/architecture/world-engine.md` | how the engine works and why (decisions W1-W39) |
+| `docs/architecture/design.md` | the converter design and decision log |
 | `CHANGELOG.md` | what each phase added |
 
 Rust API docs: `cargo doc --workspace --no-deps --open`.

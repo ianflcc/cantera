@@ -1,5 +1,5 @@
-# Cliente Minecraft Java 26.2 (26.2.jar), detectados por BakedCache::is_entity_rendered.
-# Referencia para el sub-plan 2 (entidades de bloque); orden lexicográfico.
+# Minecraft Java 26.2 client (26.2.jar), detected by BakedCache::is_entity_rendered.
+# Reference list of built-in entity-rendered blocks, sorted lexicographically.
 minecraft:air
 minecraft:barrier
 minecraft:black_banner

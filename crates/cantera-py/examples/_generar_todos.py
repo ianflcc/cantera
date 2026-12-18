@@ -5,7 +5,7 @@ in `local/verificacion/`, ready to paste into a flat creative world.
 
 Prints one line per example: blocks, issues found by `w.check()` and any
 warnings the export raised, so what loads cleanly is known before opening
-Minecraft. See docs/proximos-pasos/verificacion-minecraft.md.
+Minecraft. See docs/guides/minecraft-verification.md.
 """
 
 import importlib

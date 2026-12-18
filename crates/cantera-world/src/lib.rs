@@ -15,7 +15,7 @@
 //!   recomputed base keeps them; [`WorldEditStack`] undoes and redoes them.
 //!
 //! Block ids ([`BlockId`]) are only meaningful inside one process.
-//! `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`
+//! `docs/architecture/world-engine.md`
 //! explains the design.
 
 mod anvil;
