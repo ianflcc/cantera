@@ -18,23 +18,21 @@ struct BlockState {
 }
 
 fn seed_period(blockstate: &super::json::BlockState) -> Option<u64> {
-    let choices = blockstate
+    let mut choices = blockstate
         .variants
         .values()
         .chain(blockstate.multipart.iter().map(|part| &part.apply));
-    choices.fold(Some(1u64), |period, choice| {
+    choices.try_fold(1u64, |period, choice| {
         let total = match choice {
             super::json::Choices::One(c) => u64::from(c.weight),
             super::json::Choices::Many(items) => items.iter().map(|c| u64::from(c.weight)).sum(),
         }
         .max(1);
-        period.and_then(|p| {
-            let (mut a, mut b) = (p, total);
-            while b != 0 {
-                (a, b) = (b, a % b);
-            }
-            (p / a).checked_mul(total)
-        })
+        let (mut a, mut b) = (period, total);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        (period / a).checked_mul(total)
     })
 }
 
