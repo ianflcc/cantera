@@ -2,7 +2,7 @@ target/
 *.jar
 /local/
 .superpowers/
-
+GEMINI.md
 # Python build output
 *.pyd
 *.so
