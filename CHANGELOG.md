@@ -6,12 +6,58 @@ phase was completed; the plan is in
 behind each choice in
 `docs/architecture/world-engine.md`.
 
-## 1.1.0 (2026-12-14)
+## 1.1.0 (2026-12-18)
 
 The CLI, the desktop app and the Python package share version 1.1.0. Update
 the desktop app and the Python package together: block entities and the
 script/live-link delta protocol changed, and projects are now saved as
 format 3 (formats 1 and 2 still open).
+
+### Block catalog, models and fluids (2026-12-14 to 2026-12-17)
+
+- Runtime block catalog built from the client jars; `cantera blocks refresh`
+  regenerates both block tables. Client block models are parsed, baked into
+  quads and reused across variants.
+- Block families, ranked search and name suggestions, available from the
+  Python API and the MCP `blocks` tool.
+- Bedrock block table extended with doors, trapdoors, torches, lanterns,
+  walls, fluids, containers and redstone (about 70.8% coverage).
+- Converter: per-face color sampling, partial shapes (walls, panes, carpets,
+  trapdoors, snow, fences and plates), translucency from measured opacity, and
+  water with waterlogging.
+- Block entities: signs with font-rendered text, banners, skulls, decorated
+  pots, and chest, bed, shulker, bell and conduit models.
+- Renderer: faster textured meshing with bounded GPU memory, real fluids in a
+  sorted translucent pass, biome tints, and block entities with dynamic
+  textures.
+
+### Desktop app (2026-12-17 to 2026-12-18)
+
+- Ctrl+K command palette, Q pie menu, toasts, undo strip and smart drop.
+- Volumetric brush, single-undo drag strokes, 3D line and flood-fill tools,
+  and a cursor HUD.
+- 3D ghosts, curve nodes, selection handles and quick editing; GPU X-ray, a
+  live terrain map, 3D Y-cutaway, and a 2D blueprint.
+- Photo studio, transparent PNG export and copy to clipboard; depth-tested 3D
+  outlines and an infinite chunk grid.
+- Family block picker with thumbnails and a state editor.
+- Layout fixes: side panels shrink with the window, the Materials panel keeps
+  its width, floating controls stay inside the viewport, and the export hub
+  opens at a compact size.
+- Per-block fluid and occlusion lookups instead of per-cell ones; the first
+  load of `terreno.py` took 146 s before this change.
+
+### Fixes (2026-12-17 to 2026-12-18)
+
+- 14 bugs fixed across the core, world, GUI and Python code.
+- Sign text is no longer mirrored; Materials list actions no longer overlap.
+- Sponge axis limits and GUI template saves are preserved; seed period
+  calculation no longer overflows.
+
+### Documentation (2026-12-18)
+
+- Documentation is in English under `docs/architecture`, `docs/guides` and
+  `docs/reference`; obsolete specs and plans were removed.
 
 ### Desktop preview
 
